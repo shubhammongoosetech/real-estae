@@ -1,0 +1,22 @@
+{
+  "name": "@openestate/e2e",
+  "version": "0.9.1",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "test:e2e": "playwright test",
+    "test:ui": "playwright test --ui",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
+    "@node-rs/argon2": "^2",
+    "@openestate/db": "workspace:*",
+    "@openestate/shared": "workspace:*",
+    "@playwright/test": "^1.49.0",
+    "@types/node": "^22.10.2",
+    "exceljs": "^4.4.0",
+    "otpauth": "^9.5.1",
+    "typescript": "^5.7.2"
+  }
+}

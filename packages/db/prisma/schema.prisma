@@ -1,0 +1,2943 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Tenancy ───────────────────────────────────────────────────
+
+model Company {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String   @db.VarChar(255)
+  slug      String   @unique @db.VarChar(100)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  users                     User[]
+  roles                     Role[]
+  config                    CompanyConfig?
+  customFieldDefs           CustomFieldDefinition[]
+  auditLogs                 AuditLog[]
+  inquirySources            InquirySource[]
+  inquiryTypes              InquiryType[]
+  followUpTypes             FollowUpType[]
+  communicationTypes        CommunicationType[]
+  areaLocations             AreaLocation[]
+  projectTypes              ProjectType[]
+  documentTypes             DocumentType[]
+  letterTemplates           LetterTemplate[]
+  banks                     Bank[]
+  receiptTypes              ReceiptType[]
+  registrationTypes         RegistrationType[]
+  chargeTypes               ChargeType[]
+  gstRates                  GstRate[]
+  tdsRules                  TdsRule[]
+  interestRules             InterestRule[]
+  transferFeeRules          TransferFeeRule[]
+  paymentPlanTemplates      PaymentPlanTemplate[]
+  unitTypes                 UnitType[]
+  plcTypes                  PlcType[]
+  projects                  Project[]
+  towers                    Tower[]
+  floors                    Floor[]
+  units                     Unit[]
+  unitPlcs                  UnitPlc[]
+  unitCharges               UnitCharge[]
+  unitRateRevisions         UnitRateRevision[]
+  unitStatusChanges         UnitStatusChange[]
+  applicants                Applicant[]
+  applicantConsents         ApplicantConsent[]
+  applicantMerges           ApplicantMerge[]
+  applicantDistinctPairs    ApplicantDistinctPair[]
+  inquiryTemperatures       InquiryTemperature[]
+  leadStages                LeadStage[]
+  dumpReasons               DumpReason[]
+  inquiries                 Inquiry[]
+  inquiryAssignments        InquiryAssignment[]
+  inquiryStageHistory       InquiryStageHistory[]
+  inquiryDispositionHistory InquiryDispositionHistory[]
+  projectAssignmentPools    ProjectAssignmentPool[]
+  followUps                 FollowUp[]
+  smsTemplates              SmsTemplate[]
+  communicationLogs         CommunicationLog[]
+  cancellationRules         CancellationRule[]
+  applicantAddresses        ApplicantAddress[]
+  applicantDocuments        ApplicantDocument[]
+  bookings                  Booking[]
+  bookingCoApplicants       BookingCoApplicant[]
+  bookingCostLines          BookingCostLine[]
+  paymentPlans              PaymentPlan[]
+  installments              Installment[]
+  ledgerEntries             LedgerEntry[]
+  receipts                  Receipt[]
+  receiptAllocations        ReceiptAllocation[]
+  chequeStatusEvents        ChequeStatusEvent[]
+  numberSequences           NumberSequence[]
+  transfers                 Transfer[]
+  cancellations             Cancellation[]
+  refunds                   Refund[]
+  paymentVouchers           PaymentVoucher[]
+  extraCharges              ExtraCharge[]
+  tdsDeductions             TdsDeduction[]
+  tdsCertificates           TdsCertificate[]
+  interestAccruals          InterestAccrual[]
+  paymentPlanMilestones     PaymentPlanMilestone[]
+  generatedDocuments        GeneratedDocument[]
+  documentDispatches        DocumentDispatch[]
+  bookingDrafts             BookingDraft[]
+  brokers                   Broker[]
+  brokerBankDetails         BrokerBankDetail[]
+  brokerCommissionRules     BrokerCommissionRule[]
+  brokerCommissionSlabs     BrokerCommissionSlab[]
+  brokerBookingCommissions  BrokerBookingCommission[]
+  commissionLedgerEntries   CommissionLedgerEntry[]
+  commissionPayments        CommissionPayment[]
+  brokerNocs                BrokerNoc[]
+  portalInvites             PortalInvite[]
+  portalPasswordResets      PortalPasswordReset[]
+  passwordResets            PasswordReset[]
+  applicantChangeRequests   ApplicantChangeRequest[]
+  ticketCategories          TicketCategory[]
+  tickets                   Ticket[]
+  ticketMessages            TicketMessage[]
+  constructionUpdates       ConstructionUpdate[]
+  constructionUpdateMedia   ConstructionUpdateMedia[]
+  projectMedia              ProjectMedia[]
+  pluginInstallations       PluginInstallation[]
+  webhookEndpoints          WebhookEndpoint[]
+  webhookDeliveries         WebhookDelivery[]
+  webhookDeliveryAttempts   WebhookDeliveryAttempt[]
+  leadSourceApiKeys         LeadSourceApiKey[]
+  inventoryGroups           InventoryGroup[]
+  stageRaises               StageRaise[]
+
+  @@map("companies")
+}
+
+// ─── Auth ──────────────────────────────────────────────────────
+
+model User {
+  id                  String  @id @default(uuid()) @db.Uuid
+  companyId           String  @map("company_id") @db.Uuid
+  // Phase 6: nullable — a phone-only portal invite (Applicant.email is
+  // optional) creates a User with email = null, never a synthesized
+  // placeholder address. Staff creation still always supplies it.
+  email               String? @db.VarChar(255)
+  passwordHash        String  @map("password_hash") @db.VarChar(255)
+  name                String  @db.VarChar(255)
+  phone               String? @db.VarChar(20)
+  roleId              String  @map("role_id") @db.Uuid
+  isActive            Boolean @default(true) @map("is_active")
+  forcePasswordChange Boolean @default(true) @map("force_password_change")
+  // Manager hierarchy (v0.4): scalar FK + DB-level constraint, not a Prisma
+  // relation — same "no back-relation bloat on User" policy as every other
+  // User-linked FK (Phase 4 decisions). Cycle-checked at the service layer
+  // on write (TeamScopeService's recursive CTE has no cycle protection of
+  // its own — see UsersService.assertValidManager). Manager name for
+  // display is resolved by a separate lookup, not an `include`.
+  managerId           String? @map("manager_id") @db.Uuid
+
+  totpSecret    String?  @map("totp_secret") @db.VarChar(255)
+  totpEnabled   Boolean  @default(false) @map("totp_enabled")
+  recoveryCodes String[] @map("recovery_codes")
+  // Second-factor lockout, separate from the password lockout below —
+  // apps/api/src/auth/totp-lockout.ts has the why.
+  failedTotpAttempts Int       @default(0) @map("failed_totp_attempts")
+  totpLockedUntil    DateTime? @map("totp_locked_until")
+  // Session authorisation version. Every access token carries the value it was
+  // issued with (`av`); SessionVersionGuard refuses a token whose `av` differs
+  // from this column. Incremented on deactivate/reactivate, role change, an edit
+  // to the role's permissions, a password change or admin reset, and an admin
+  // 2FA reset (AuthzVersionService), so an already-issued token stops working on
+  // its very next request instead of living out its 15 minutes.
+  authzVersion       Int       @default(0) @map("authz_version")
+
+  failedLoginAttempts Int       @default(0) @map("failed_login_attempts")
+  lockedUntil         DateTime? @map("locked_until")
+  lastLoginAt         DateTime? @map("last_login_at")
+
+  // Phase 6: portal identity. Scalar + DB-level FK, no Prisma relation
+  // (Relation policy — same shape as Booking.interestRuleId). A portal
+  // User has EXACTLY ONE of these set (service-layer invariant, not a
+  // DB CHECK); both are null for every staff User, as today.
+  applicantId       String? @map("applicant_id") @db.Uuid
+  brokerId          String? @map("broker_id") @db.Uuid
+  // Phase 6: per-user notification opt-in/out, small non-relational
+  // blob — matches CompanyConfig.labelOverrides's JSON-column precedent.
+  // Only portal users populate it.
+  notificationPrefs Json?   @map("notification_prefs")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  company                       Company                     @relation(fields: [companyId], references: [id])
+  role                          Role                        @relation(fields: [roleId], references: [id])
+  refreshTokens                 RefreshToken[]
+  auditLogs                     AuditLog[]
+  rateRevisionsCreated          UnitRateRevision[]          @relation("rateRevisionCreator")
+  statusChangesActed            UnitStatusChange[]          @relation("statusChangeActor")
+  consentsRecorded              ApplicantConsent[]          @relation("consentActor")
+  applicantMergesActed          ApplicantMerge[]            @relation("applicantMergeActor")
+  applicantDistinctPairsDecided ApplicantDistinctPair[]     @relation("applicantDistinctPairDecider")
+  inquiriesAssigned             Inquiry[]                   @relation("inquiryAssignee")
+  inquiriesCreated              Inquiry[]                   @relation("inquiryCreator")
+  assignmentsFrom               InquiryAssignment[]         @relation("assignmentFrom")
+  assignmentsTo                 InquiryAssignment[]         @relation("assignmentTo")
+  assignmentsActed              InquiryAssignment[]         @relation("assignmentActor")
+  stageChangesActed             InquiryStageHistory[]       @relation("stageHistoryChangedBy")
+  dispositionChangesActed       InquiryDispositionHistory[] @relation("dispositionHistoryChangedBy")
+  assignmentPools               ProjectAssignmentPool[]     @relation("assignmentPoolMember")
+  followUpsCreated              FollowUp[]                  @relation("followUpCreator")
+  communicationLogsCreated      CommunicationLog[]          @relation("commLogCreator")
+
+  @@unique([companyId, email])
+  @@index([companyId, phone])
+  @@index([companyId, managerId])
+  @@map("users")
+}
+
+/// Admin-triggered password reset for a STAFF user (portal-user targets
+/// reuse the existing PortalPasswordReset flow instead — see
+/// UsersService.forcePasswordReset). Same hashed/single-use/expiring
+/// shape as PortalPasswordReset; createdById records which admin
+/// triggered it. Rows are created synchronously by the request handler
+/// (unlike PortalPasswordReset's async processor) — no identifier lookup
+/// happens here, so there's no timing-equality concern to protect.
+model PasswordReset {
+  id          String    @id @default(uuid()) @db.Uuid
+  companyId   String    @map("company_id") @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  tokenHash   String    @map("token_hash") @db.VarChar(64)
+  expiresAt   DateTime  @map("expires_at")
+  consumedAt  DateTime? @map("consumed_at")
+  createdById String    @map("created_by_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@index([tokenHash])
+  @@map("password_resets")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @map("token_hash") @db.VarChar(64)
+  family    String    @db.Uuid
+  isRevoked Boolean   @default(false) @map("is_revoked")
+  /// When isRevoked flipped true. Phase 1 deliberately used a bare boolean
+  /// ("simpler queries, same semantics") — that held until reuse detection
+  /// had to tell a benign re-presentation from a genuine replay, which is
+  /// purely a question of HOW LONG AGO the token was consumed. Nullable:
+  /// rows revoked before this column existed have no timestamp and are
+  /// therefore treated as outside any grace window, which is the safe
+  /// default (they take the existing revoke-the-family path).
+  revokedAt DateTime? @map("revoked_at")
+  expiresAt DateTime  @map("expires_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tokenHash])
+  @@index([family])
+  @@index([userId])
+  /// Serves the grace-window lookup ("the live token in this family") that
+  /// rotateRefreshToken runs on every re-presented token.
+  @@index([family, isRevoked])
+  @@map("refresh_tokens")
+}
+
+// ─── RBAC ──────────────────────────────────────────────────────
+
+model Role {
+  id        String   @id @default(uuid()) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  name      String   @db.VarChar(100)
+  slug      String   @db.VarChar(100)
+  isSystem  Boolean  @default(false) @map("is_system")
+  isPortal  Boolean  @default(false) @map("is_portal")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  company     Company          @relation(fields: [companyId], references: [id])
+  users       User[]
+  permissions RolePermission[]
+
+  @@unique([companyId, slug])
+  @@map("roles")
+}
+
+/// v0.8.4 Part I: the seeded permission keys a system role was last synced to
+/// (packages/db/prisma/sync-permissions.ts, syncSystemRoleBaselines). The
+/// role_id foreign key (ON DELETE CASCADE) is in the migration; scalar here,
+/// like other provenance links, so Role gains no back-relation.
+model RoleSeedBaseline {
+  roleId         String   @id @map("role_id") @db.Uuid
+  permissionKeys String[] @map("permission_keys")
+  syncedAt       DateTime @default(now()) @map("synced_at")
+
+  @@map("role_seed_baselines")
+}
+
+model Permission {
+  id  String @id @default(uuid()) @db.Uuid
+  key String @unique @db.VarChar(100)
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @map("role_id") @db.Uuid
+  permissionId String @map("permission_id") @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+// ─── Audit ─────────────────────────────────────────────────────
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  companyId  String?  @map("company_id") @db.Uuid
+  userId     String?  @map("user_id") @db.Uuid
+  entityType String   @map("entity_type") @db.VarChar(100)
+  entityId   String   @map("entity_id") @db.VarChar(100)
+  action     String   @db.VarChar(20)
+  before     Json?
+  after      Json?
+  ipAddress  String?  @map("ip_address") @db.VarChar(45)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  company Company? @relation(fields: [companyId], references: [id])
+  user    User?    @relation(fields: [userId], references: [id])
+
+  @@index([companyId, entityType, entityId])
+  @@index([companyId, createdAt])
+  @@map("audit_logs")
+}
+
+// ─── Custom Fields ─────────────────────────────────────────────
+
+model CustomFieldDefinition {
+  id                      String   @id @default(uuid()) @db.Uuid
+  companyId               String   @map("company_id") @db.Uuid
+  entityType              String   @map("entity_type") @db.VarChar(100)
+  key                     String   @db.VarChar(100)
+  label                   String   @db.VarChar(255)
+  fieldType               String   @map("field_type") @db.VarChar(20)
+  options                 Json?
+  defaultValue            String?  @map("default_value") @db.VarChar(500)
+  isRequired              Boolean  @default(false) @map("is_required")
+  /// v0.8.0: skips the Aadhaar value guard for this field (layer c)
+  allowsTwelveDigitValues Boolean  @default(false) @map("allows_twelve_digit_values")
+  sortOrder               Int      @default(0) @map("sort_order")
+  isActive                Boolean  @default(true) @map("is_active")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, entityType, key])
+  @@map("custom_field_definitions")
+}
+
+// ─── Company Config ────────────────────────────────────────────
+
+model CompanyConfig {
+  companyId                  String    @id @map("company_id") @db.Uuid
+  labelOverrides             Json      @default("{}") @map("label_overrides")
+  enabledModules             Json      @default("[\"presales\",\"postsales\",\"accounts\"]") @map("enabled_modules")
+  currency                   String    @default("INR") @db.VarChar(3)
+  timezone                   String    @default("Asia/Kolkata") @db.VarChar(50)
+  fyStartMonth               Int       @default(4) @map("fy_start_month")
+  dateFormat                 String    @default("DD-MM-YYYY") @map("date_format") @db.VarChar(20)
+  // Supplier-side GST identity — source of truth for the CGST/SGST-vs-IGST
+  // split (Phase 4). gstStateCode is the 2-char GST state code (e.g. "09"
+  // for UP, "27" for Maharashtra); the first two chars of a GSTIN.
+  companyGstin               String?   @map("company_gstin") @db.VarChar(15)
+  gstStateCode               String?   @map("gst_state_code") @db.VarChar(2)
+  // Flat charge (paise) applied when a cheque bounces (Phase 4). A receipt
+  // or refund cheque bounce posts a BOUNCE_CHARGE debit of this amount.
+  chequeBounceChargePaise    BigInt    @default(0) @map("cheque_bounce_charge_paise")
+  // Phase 5: which event triggers broker-commission accrual — ON_BOOKING
+  // (full commission at booking confirmation) or ON_COLLECTION_MILESTONE
+  // (partitioned across configured collection-percent breakpoints).
+  commissionAccrualTrigger   String    @default("ON_BOOKING") @map("commission_accrual_trigger") @db.VarChar(30)
+  // Phase 5: what happens to ALREADY-PAID commission when its booking is
+  // cancelled — RECOVER (post a CLAWBACK_RECOVERY debit, broker owes it
+  // back) or WRITE_OFF (company forgives it; a zero-amount audited entry
+  // records the decision, reason required).
+  commissionClawbackPolicy   String    @default("RECOVER") @map("commission_clawback_policy") @db.VarChar(20)
+  // Phase 6: portal branding (logo + accent color shown in apps/portal).
+  logoUrl                    String?   @map("logo_url") @db.VarChar(500)
+  primaryColorHex            String?   @map("primary_color_hex") @db.VarChar(7)
+  // v0.2.2: shared cap for ProjectMedia + ConstructionUpdateMedia — both
+  // roll up disk usage under one project, an unbounded self-hosted
+  // install fills its disk regardless of which table the row lands in.
+  // Configurable, sensible defaults (50 files / 500MB per project).
+  projectMediaMaxFiles       Int       @default(50) @map("project_media_max_files")
+  projectMediaMaxBytes       Int       @default(524288000) @map("project_media_max_bytes")
+  // A rep's own inquiry must never silently move to someone else via
+  // round-robin. When true (default), InquiryService.create() assigns an
+  // interactively-created inquiry straight to its creator; round-robin only
+  // ever runs for machine-driven intake (inbound lead API, bulk import),
+  // which has no human creator to retain ownership for.
+  presalesCreatorRetainsLead Boolean   @default(true) @map("presales_creator_retains_lead")
+  // v0.5: automated intake (inbound lead API, bulk import) has no human
+  // present to ask "same person or not" — when true (default, unchanged
+  // behavior), a phone/email match auto-links to the existing applicant.
+  // A company with heavy legitimate phone-sharing (family members, a
+  // broker's office line) can flip this to always create a NEW applicant
+  // and flag the match for a human to resolve later instead, via
+  // ApplicantDistinctPair — never silently guessing which is riskier here.
+  presalesPhoneDedupAutoLink Boolean   @default(true) @map("presales_phone_dedup_auto_link")
+  // One-time marker, not an inferred-from-row-count check: "zero
+  // LeadStage rows" is ambiguous between "never seeded" and "admin
+  // deleted all six after a real seeding" — inferring from count alone
+  // would resurrect a deliberate deletion on the next upgrade, the
+  // exact class of bug this project has already been burned by for
+  // seeded masters. Set once, in the same transaction as the initial
+  // 6-row seed (fresh install via seed.ts, or an existing install via
+  // sync-permissions.ts's syncLeadStages on upgrade); never touched
+  // again afterward, so a company that deletes its stages stays deleted.
+  leadStagesSeededAt         DateTime? @map("lead_stages_seeded_at")
+  createdAt                  DateTime  @default(now()) @map("created_at")
+  updatedAt                  DateTime  @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@map("company_configs")
+}
+
+// ─── Masters: simple lookups ───────────────────────────────────
+
+model InquirySource {
+  id        String    @id @default(uuid()) @db.Uuid
+  companyId String    @map("company_id") @db.Uuid
+  name      String    @db.VarChar(255)
+  isActive  Boolean   @default(true) @map("is_active")
+  sortOrder Int       @default(0) @map("sort_order")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  company   Company   @relation(fields: [companyId], references: [id])
+  inquiries Inquiry[]
+
+  @@unique([companyId, name])
+  @@map("inquiry_sources")
+}
+
+model InquiryType {
+  id        String    @id @default(uuid()) @db.Uuid
+  companyId String    @map("company_id") @db.Uuid
+  name      String    @db.VarChar(255)
+  isActive  Boolean   @default(true) @map("is_active")
+  sortOrder Int       @default(0) @map("sort_order")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  company   Company   @relation(fields: [companyId], references: [id])
+  inquiries Inquiry[]
+
+  @@unique([companyId, name])
+  @@map("inquiry_types")
+}
+
+model FollowUpType {
+  id        String     @id @default(uuid()) @db.Uuid
+  companyId String     @map("company_id") @db.Uuid
+  name      String     @db.VarChar(255)
+  isActive  Boolean    @default(true) @map("is_active")
+  sortOrder Int        @default(0) @map("sort_order")
+  createdAt DateTime   @default(now()) @map("created_at")
+  updatedAt DateTime   @updatedAt @map("updated_at")
+  company   Company    @relation(fields: [companyId], references: [id])
+  followUps FollowUp[]
+
+  @@unique([companyId, name])
+  @@map("follow_up_types")
+}
+
+model CommunicationType {
+  id        String   @id @default(uuid()) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  name      String   @db.VarChar(255)
+  isActive  Boolean  @default(true) @map("is_active")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  company   Company  @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, name])
+  @@map("communication_types")
+}
+
+model ProjectType {
+  id        String    @id @default(uuid()) @db.Uuid
+  companyId String    @map("company_id") @db.Uuid
+  name      String    @db.VarChar(255)
+  isActive  Boolean   @default(true) @map("is_active")
+  sortOrder Int       @default(0) @map("sort_order")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  company   Company   @relation(fields: [companyId], references: [id])
+  projects  Project[]
+
+  @@unique([companyId, name])
+  @@map("project_types")
+}
+
+model ReceiptType {
+  id        String   @id @default(uuid()) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  name      String   @db.VarChar(255)
+  isActive  Boolean  @default(true) @map("is_active")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  company   Company  @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, name])
+  @@map("receipt_types")
+}
+
+model RegistrationType {
+  id        String   @id @default(uuid()) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  name      String   @db.VarChar(255)
+  isActive  Boolean  @default(true) @map("is_active")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  company   Company  @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, name])
+  @@map("registration_types")
+}
+
+// ─── Masters: with extra fields ────────────────────────────────
+
+model AreaLocation {
+  id        String    @id @default(uuid()) @db.Uuid
+  companyId String    @map("company_id") @db.Uuid
+  name      String    @db.VarChar(255)
+  city      String?   @db.VarChar(100)
+  state     String?   @db.VarChar(100)
+  // GST state code of the property location — the default place-of-supply
+  // for bookings on projects in this area (IGST Act §12(3)(a), Phase 4).
+  stateCode String?   @map("state_code") @db.VarChar(2)
+  pincode   String?   @db.VarChar(10)
+  isActive  Boolean   @default(true) @map("is_active")
+  sortOrder Int       @default(0) @map("sort_order")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  company   Company   @relation(fields: [companyId], references: [id])
+  projects  Project[]
+
+  @@unique([companyId, name])
+  @@map("area_locations")
+}
+
+model DocumentType {
+  id         String   @id @default(uuid()) @db.Uuid
+  companyId  String   @map("company_id") @db.Uuid
+  name       String   @db.VarChar(255)
+  entityType String   @map("entity_type") @db.VarChar(50)
+  isActive   Boolean  @default(true) @map("is_active")
+  sortOrder  Int      @default(0) @map("sort_order")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  company    Company  @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, name])
+  @@map("document_types")
+}
+
+model LetterTemplate {
+  id         String   @id @default(uuid()) @db.Uuid
+  companyId  String   @map("company_id") @db.Uuid
+  name       String   @db.VarChar(255)
+  subject    String   @db.VarChar(500)
+  body       String   @db.Text
+  entityType String   @map("entity_type") @db.VarChar(50)
+  isActive   Boolean  @default(true) @map("is_active")
+  sortOrder  Int      @default(0) @map("sort_order")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  company    Company  @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, name])
+  @@map("letter_templates")
+}
+
+model Bank {
+  id         String   @id @default(uuid()) @db.Uuid
+  companyId  String   @map("company_id") @db.Uuid
+  name       String   @db.VarChar(255)
+  ifscPrefix String?  @map("ifsc_prefix") @db.VarChar(11)
+  isActive   Boolean  @default(true) @map("is_active")
+  sortOrder  Int      @default(0) @map("sort_order")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  company    Company  @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, name])
+  @@map("banks")
+}
+
+model ChargeType {
+  id          String       @id @default(uuid()) @db.Uuid
+  companyId   String       @map("company_id") @db.Uuid
+  name        String       @db.VarChar(255)
+  hsnSac      String?      @map("hsn_sac") @db.VarChar(20)
+  gstRateId   String?      @map("gst_rate_id") @db.Uuid
+  isActive    Boolean      @default(true) @map("is_active")
+  sortOrder   Int          @default(0) @map("sort_order")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+  company     Company      @relation(fields: [companyId], references: [id])
+  gstRate     GstRate?     @relation(fields: [gstRateId], references: [id])
+  unitCharges UnitCharge[]
+
+  @@unique([companyId, name])
+  @@map("charge_types")
+}
+
+model GstRate {
+  id            String       @id @default(uuid()) @db.Uuid
+  companyId     String       @map("company_id") @db.Uuid
+  rate          Decimal      @db.Decimal(5, 2)
+  description   String       @db.VarChar(255)
+  effectiveFrom DateTime     @map("effective_from") @db.Date
+  effectiveTo   DateTime?    @map("effective_to") @db.Date
+  isActive      Boolean      @default(true) @map("is_active")
+  sortOrder     Int          @default(0) @map("sort_order")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+  company       Company      @relation(fields: [companyId], references: [id])
+  chargeTypes   ChargeType[]
+
+  @@map("gst_rates")
+}
+
+model TdsRule {
+  id             String    @id @default(uuid()) @db.Uuid
+  companyId      String    @map("company_id") @db.Uuid
+  section        String    @db.VarChar(20)
+  ratePercent    Decimal   @map("rate_percent") @db.Decimal(5, 2)
+  thresholdPaise BigInt    @map("threshold_paise")
+  effectiveFrom  DateTime  @map("effective_from") @db.Date
+  effectiveTo    DateTime? @map("effective_to") @db.Date
+  description    String?   @db.VarChar(255)
+  isActive       Boolean   @default(true) @map("is_active")
+  sortOrder      Int       @default(0) @map("sort_order")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  company        Company   @relation(fields: [companyId], references: [id])
+
+  @@map("tds_rules")
+}
+
+model InterestRule {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  name        String   @db.VarChar(255)
+  rateType    String   @map("rate_type") @db.VarChar(20)
+  ratePercent Decimal  @map("rate_percent") @db.Decimal(5, 2)
+  frequency   String   @db.VarChar(20)
+  isActive    Boolean  @default(true) @map("is_active")
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  company     Company  @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, name])
+  @@map("interest_rules")
+}
+
+model TransferFeeRule {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  name        String   @db.VarChar(255)
+  feeType     String   @map("fee_type") @db.VarChar(20)
+  amountPaise BigInt?  @map("amount_paise")
+  percentage  Decimal? @db.Decimal(5, 2)
+  isActive    Boolean  @default(true) @map("is_active")
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  company     Company  @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, name])
+  @@map("transfer_fee_rules")
+}
+
+model PaymentPlanTemplate {
+  id          String                 @id @default(uuid()) @db.Uuid
+  companyId   String                 @map("company_id") @db.Uuid
+  name        String                 @db.VarChar(255)
+  description String?                @db.Text
+  isActive    Boolean                @default(true) @map("is_active")
+  sortOrder   Int                    @default(0) @map("sort_order")
+  createdAt   DateTime               @default(now()) @map("created_at")
+  updatedAt   DateTime               @updatedAt @map("updated_at")
+  company     Company                @relation(fields: [companyId], references: [id])
+  milestones  PaymentPlanMilestone[]
+
+  @@unique([companyId, name])
+  @@map("payment_plan_templates")
+}
+
+/// Whether a milestone becomes due by calendar offset from booking date
+/// (current, original behaviour) or only once a staff user marks the
+/// underlying construction stage complete and raises it. See
+/// internal plan construction-linked-demand-fix.md — this distinction is the
+/// entire point of that fix: previously EVERY milestone behaved as
+/// DATE_LINKED, which is what let a customer be shown overdue against a
+/// construction stage the builder had never reached.
+enum MilestoneType {
+  DATE_LINKED
+  STAGE_LINKED
+}
+
+/// A milestone line of a payment-plan template. Instantiated per booking into
+/// an Installment: amount = percent% of agreed price (allocated with no
+/// rounding loss).
+///
+/// DATE_LINKED: dueDate = bookingDate + dueOffsetDays (original behaviour,
+/// dueOffsetDays keeps its exact original meaning).
+/// STAGE_LINKED: dueDate = stageCompletedOn + graceDaysAfterRaise, set only
+/// when a StageRaise happens for this milestone's (project, template, seq).
+/// `dueOffsetDays` is not reused for this case — a field meaning two
+/// different things depending on milestoneType is exactly the kind of
+/// overload this codebase avoids for date/money-adjacent fields.
+///
+/// Milestone percents for a template should sum to 100.
+model PaymentPlanMilestone {
+  id                  String        @id @default(uuid()) @db.Uuid
+  companyId           String        @map("company_id") @db.Uuid
+  templateId          String        @map("template_id") @db.Uuid
+  seq                 Int
+  label               String        @db.VarChar(255)
+  percent             Decimal       @db.Decimal(6, 3)
+  milestoneType       MilestoneType @default(DATE_LINKED) @map("milestone_type")
+  dueOffsetDays       Int           @default(0) @map("due_offset_days")
+  graceDaysAfterRaise Int           @default(0) @map("grace_days_after_raise")
+  createdAt           DateTime      @default(now()) @map("created_at")
+  updatedAt           DateTime      @updatedAt @map("updated_at")
+
+  company  Company             @relation(fields: [companyId], references: [id])
+  template PaymentPlanTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@unique([templateId, seq])
+  @@map("payment_plan_milestones")
+}
+
+/// The audit-trail record for one "stage completed, raise its demands"
+/// event. Exactly one row per raise action, whether it touched one
+/// installment or hundreds — see internal plan construction-linked-demand-fix.md
+/// §1.4. `templateId`/`milestoneSeq` identify the stage being raised
+/// (a PaymentPlanMilestone is template-scoped, not project-scoped, so the
+/// stage's true identity within one project is the pair (templateId,
+/// milestoneSeq), not the milestone id alone — the same milestone
+/// definition could in principle be reused by another project's booking,
+/// and that must NOT be treated as the same physical stage).
+model StageRaise {
+  id               String   @id @default(uuid()) @db.Uuid
+  companyId        String   @map("company_id") @db.Uuid
+  projectId        String   @map("project_id") @db.Uuid
+  templateId       String   @map("template_id") @db.Uuid
+  milestoneSeq     Int      @map("milestone_seq")
+  label            String   @db.VarChar(255)
+  stageCompletedOn DateTime @map("stage_completed_on") @db.Date
+  raisedById       String?  @map("raised_by_id") @db.Uuid
+  raisedAt         DateTime @default(now()) @map("raised_at")
+
+  company      Company       @relation(fields: [companyId], references: [id])
+  project      Project       @relation(fields: [projectId], references: [id])
+  installments Installment[]
+
+  @@index([companyId, projectId, templateId, milestoneSeq])
+  @@map("stage_raises")
+}
+
+// ─── Phase 2: Inventory ───────────────────────────────────────
+
+enum UnitStatus {
+  AVAILABLE
+  HELD
+  BLOCKED
+  BOOKED
+  ALLOTTED
+  REGISTERED
+  CANCELLED
+}
+
+/// The inventory hierarchy shape a Project uses. Two values, not six —
+/// see internal plan plotted-farmhouse-inventory.md §3.2 for the argument
+/// that APARTMENT/COMMERCIAL_TOWER share a shape (HIGH_RISE), and
+/// PLOTTED/COMMERCIAL_PLOT/FARMHOUSE/VILLA share a shape (LAND_BASED).
+/// Category (residential vs commercial, apartment vs villa) is separate
+/// and already lives on the ProjectType master row.
+///
+/// **Immutable after creation.** See §13.3 — enforced at the service
+/// layer, and this immutability is what unlocks Unit.shape's
+/// denormalisation and the exact CHECK constraint in §13.2.
+enum InventoryShape {
+  HIGH_RISE // Project → Tower → Floor → Unit (existing behaviour)
+  LAND_BASED // Project → (optional InventoryGroup) → Unit (plots, farmhouses, villas)
+}
+
+/// Land measurement units. Five values, exhaustive at ship —
+/// see §6 for the argument on bigha (deferred).
+enum AreaUnit {
+  SQFT
+  SQYD
+  SQM
+  ACRE
+  GUNTA
+}
+
+model UnitType {
+  id        String    @id @default(uuid()) @db.Uuid
+  companyId String    @map("company_id") @db.Uuid
+  name      String    @db.VarChar(255)
+  isActive  Boolean   @default(true) @map("is_active")
+  sortOrder Int       @default(0) @map("sort_order")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  company   Company   @relation(fields: [companyId], references: [id])
+  units     Unit[]
+  inquiries Inquiry[]
+
+  @@unique([companyId, name])
+  @@map("unit_types")
+}
+
+model PlcType {
+  id        String    @id @default(uuid()) @db.Uuid
+  companyId String    @map("company_id") @db.Uuid
+  name      String    @db.VarChar(255)
+  isActive  Boolean   @default(true) @map("is_active")
+  sortOrder Int       @default(0) @map("sort_order")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  company   Company   @relation(fields: [companyId], references: [id])
+  unitPlcs  UnitPlc[]
+
+  @@unique([companyId, name])
+  @@map("plc_types")
+}
+
+model Project {
+  id                  String         @id @default(uuid()) @db.Uuid
+  companyId           String         @map("company_id") @db.Uuid
+  name                String         @db.VarChar(255)
+  code                String         @db.VarChar(50)
+  /// Inventory hierarchy shape — see InventoryShape doc comment.
+  /// Immutable after creation (§13.3); enforced at the service layer,
+  /// and this is what unlocks Unit.shape's denormalisation and the
+  /// exact CHECK constraint on units.
+  shape               InventoryShape @default(HIGH_RISE)
+  /// Default entered-unit picker in the LAND_BASED unit-create form.
+  /// Null (or ignored) for HIGH_RISE. Per-unit source of truth is
+  /// Unit.landAreaEnteredUnit, which the wizard defaults from this.
+  landAreaDefaultUnit AreaUnit?      @map("land_area_default_unit")
+  projectTypeId       String?        @map("project_type_id") @db.Uuid
+  reraNumber          String?        @map("rera_number") @db.VarChar(100)
+  areaLocationId      String?        @map("area_location_id") @db.Uuid
+  address             String?        @db.Text
+  description         String?        @db.Text
+  startDate           DateTime?      @map("start_date") @db.Date
+  expectedEndDate     DateTime?      @map("expected_end_date") @db.Date
+  isActive            Boolean        @default(true) @map("is_active")
+  // v0.2.3: see Unit.customFields for the shared contract.
+  customFields        Json?          @map("custom_fields")
+  createdAt           DateTime       @default(now()) @map("created_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
+
+  company             Company                 @relation(fields: [companyId], references: [id])
+  projectType         ProjectType?            @relation(fields: [projectTypeId], references: [id])
+  areaLocation        AreaLocation?           @relation(fields: [areaLocationId], references: [id])
+  towers              Tower[]
+  units               Unit[]
+  inventoryGroups     InventoryGroup[]
+  stageRaises         StageRaise[]
+  inquiries           Inquiry[]
+  assignmentPools     ProjectAssignmentPool[]
+  constructionUpdates ConstructionUpdate[]
+  media               ProjectMedia[]
+
+  @@unique([companyId, code])
+  @@map("projects")
+}
+
+model Tower {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  projectId   String   @map("project_id") @db.Uuid
+  name        String   @db.VarChar(255)
+  code        String   @db.VarChar(50)
+  totalFloors Int      @default(0) @map("total_floors")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  project Project @relation(fields: [projectId], references: [id])
+  floors  Floor[]
+
+  @@unique([projectId, code])
+  @@map("towers")
+}
+
+model Floor {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  towerId     String   @map("tower_id") @db.Uuid
+  name        String   @db.VarChar(100)
+  floorNumber Int      @map("floor_number")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  tower   Tower   @relation(fields: [towerId], references: [id])
+  units   Unit[]
+
+  @@unique([towerId, floorNumber])
+  @@map("floors")
+}
+
+/// Optional grouping for LAND_BASED units: Sector / Block / Cluster /
+/// Phase. Purely a filter/rollup aid — nothing prices or bookings-
+/// gates off it — so it stays a single flat model rather than a
+/// Tower/Floor-style two-level hierarchy. HIGH_RISE units never
+/// reference this; enforced by the same CHECK constraint that
+/// forces floorId on HIGH_RISE.
+model InventoryGroup {
+  id        String   @id @default(uuid()) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  projectId String   @map("project_id") @db.Uuid
+  name      String   @db.VarChar(255)
+  code      String   @db.VarChar(50)
+  /// Free-form: "Sector" / "Block" / "Cluster" / "Phase". Displayed
+  /// as the group's label in list views; not enum-restricted because
+  /// the vocabulary varies by developer and no logic branches on it.
+  kind      String?  @db.VarChar(50)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  project Project @relation(fields: [projectId], references: [id])
+  units   Unit[]
+
+  @@unique([projectId, code])
+  @@index([projectId, isActive])
+  @@map("inventory_groups")
+}
+
+model Unit {
+  id                  String         @id @default(uuid()) @db.Uuid
+  companyId           String         @map("company_id") @db.Uuid
+  /// Direct FK to Project — added because LAND_BASED units may have
+  /// no floor at all, so the old walk through floor.tower.project
+  /// stops working for them. Populated for every unit (backfilled
+  /// from floor.tower.project for existing HIGH_RISE rows in the
+  /// migration; always set at unit-create for new rows).
+  projectId           String         @map("project_id") @db.Uuid
+  /// Denormalised from Project.shape. Safe because Project.shape is
+  /// immutable after creation (§13.3), so this copy CANNOT drift —
+  /// the invariant is enforced by never writing this column except
+  /// at unit-create from the parent Project's shape. In exchange we
+  /// get a row-level CHECK constraint that is EXACT (not the coarse
+  /// guardrail revision 1 proposed) and every report that filters
+  /// by shape can do so without joining to projects.
+  shape               InventoryShape @map("shape")
+  /// Nullable now: LAND_BASED units have no floor. Every HIGH_RISE
+  /// unit still requires one — enforced by the CHECK constraint added
+  /// alongside this migration.
+  floorId             String?        @map("floor_id") @db.Uuid
+  /// Optional grouping for LAND_BASED units (Sector / Block / Cluster).
+  /// Null on HIGH_RISE units — enforced by the same CHECK constraint.
+  inventoryGroupId    String?        @map("inventory_group_id") @db.Uuid
+  unitTypeId          String?        @map("unit_type_id") @db.Uuid
+  number              String         @db.VarChar(50)
+  status              UnitStatus     @default(AVAILABLE)
+  // HIGH_RISE area fields (unchanged).
+  carpetAreaSqft      Decimal?       @map("carpet_area_sqft") @db.Decimal(10, 2)
+  builtUpAreaSqft     Decimal?       @map("built_up_area_sqft") @db.Decimal(10, 2)
+  superBuiltUpSqft    Decimal?       @map("super_built_up_sqft") @db.Decimal(10, 2)
+  // LAND_BASED area fields. See §7.1 for the two-column rationale:
+  // pricing reads landAreaEntered + landAreaEnteredUnit directly (no
+  // divide-through-sqft rounding); landAreaSqft is a DERIVED
+  // projection for reports/filters, invariant enforced at write.
+  // Null on HIGH_RISE units.
+  landAreaEntered     Decimal?       @map("land_area_entered") @db.Decimal(20, 6)
+  landAreaEnteredUnit AreaUnit?      @map("land_area_entered_unit")
+  landAreaSqft        Decimal?       @map("land_area_sqft") @db.Decimal(20, 6)
+  /// Free-form land-record identifier — state vocabulary varies
+  /// (khasra, survey number, RTC, hissa, patta), so the column is
+  /// generic and the per-project display label is admin-configured.
+  landRecordRef       String?        @map("land_record_ref") @db.VarChar(100)
+  /// Facing direction — cardinal + intercardinal (N/S/E/W/NE/NW/SE/SW).
+  facing              String?        @db.VarChar(20)
+  /// Plot dimensions in feet — first-class because sorting and
+  /// filtering pivot on them. Null on apartments.
+  lengthFeet          Decimal?       @map("length_feet") @db.Decimal(10, 2)
+  breadthFeet         Decimal?       @map("breadth_feet") @db.Decimal(10, 2)
+  /// baseRatePaise is now paise per Unit.rateUnit, not always
+  /// paise/sqft. HIGH_RISE units have rateUnit=SQFT (backfill is a
+  /// no-op interpretation change). LAND_BASED units carry the unit
+  /// the client actually entered — most commonly ACRE for farmland
+  /// — and the rate is stored EXACTLY, not divided through sqft
+  /// (which was lossy: ₹5,00,000/acre normalised to 1,147 paise/sqft
+  /// loses ₹366.80 per acre). §7 for the arithmetic.
+  baseRatePaise       BigInt         @default(0) @map("base_rate_paise")
+  rateUnit            AreaUnit       @default(SQFT) @map("rate_unit")
+  /// Farmhouse-shaped units price land (baseRatePaise per rateUnit)
+  /// and covered structure (builtUpRatePaise, paise/sqft) separately.
+  /// Null on plots-only and on apartments. Drops if the client's
+  /// farmhouse pricing turns out to be a single combined rate.
+  builtUpRatePaise    BigInt?        @map("built_up_rate_paise")
+  isActive            Boolean        @default(true) @map("is_active")
+  // v0.2.3: admin-defined custom field VALUES, keyed by
+  // CustomFieldDefinition.key (immutable, so a label rename never
+  // orphans a value). Validated server-side against the active
+  // definitions for this entityType — never trusted from the client.
+  customFields        Json?          @map("custom_fields")
+  createdAt           DateTime       @default(now()) @map("created_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
+
+  company        Company            @relation(fields: [companyId], references: [id])
+  project        Project            @relation(fields: [projectId], references: [id])
+  floor          Floor?             @relation(fields: [floorId], references: [id])
+  inventoryGroup InventoryGroup?    @relation(fields: [inventoryGroupId], references: [id])
+  unitType       UnitType?          @relation(fields: [unitTypeId], references: [id])
+  plcs           UnitPlc[]
+  charges        UnitCharge[]
+  rateRevisions  UnitRateRevision[]
+  statusChanges  UnitStatusChange[]
+  bookings       Booking[]
+
+  @@unique([floorId, number])
+  @@index([projectId, status])
+  @@index([inventoryGroupId, status])
+  @@map("units")
+}
+
+model UnitPlc {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  unitId      String   @map("unit_id") @db.Uuid
+  plcTypeId   String   @map("plc_type_id") @db.Uuid
+  amountPaise BigInt   @map("amount_paise")
+  percentage  Decimal? @db.Decimal(5, 2)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  unit    Unit    @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  plcType PlcType @relation(fields: [plcTypeId], references: [id])
+
+  @@unique([unitId, plcTypeId])
+  @@map("unit_plcs")
+}
+
+model UnitCharge {
+  id           String   @id @default(uuid()) @db.Uuid
+  companyId    String   @map("company_id") @db.Uuid
+  unitId       String   @map("unit_id") @db.Uuid
+  chargeTypeId String   @map("charge_type_id") @db.Uuid
+  amountPaise  BigInt   @map("amount_paise")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  company    Company    @relation(fields: [companyId], references: [id])
+  unit       Unit       @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  chargeType ChargeType @relation(fields: [chargeTypeId], references: [id])
+
+  @@unique([unitId, chargeTypeId])
+  @@map("unit_charges")
+}
+
+model UnitRateRevision {
+  id            String   @id @default(uuid()) @db.Uuid
+  companyId     String   @map("company_id") @db.Uuid
+  unitId        String   @map("unit_id") @db.Uuid
+  ratePaise     BigInt   @map("rate_paise")
+  /// Unit that `ratePaise` is denominated in. HIGH_RISE units have
+  /// always priced per sqft; existing rows backfill to SQFT (no
+  /// interpretation change). Kept even for HIGH_RISE going forward
+  /// so a shape-agnostic pricing service does not have to consult
+  /// the parent unit to know what unit the revision is in.
+  rateUnit      AreaUnit @default(SQFT) @map("rate_unit")
+  effectiveFrom DateTime @map("effective_from") @db.Date
+  reason        String?  @db.VarChar(500)
+  createdById   String?  @map("created_by_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  company   Company @relation(fields: [companyId], references: [id])
+  unit      Unit    @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  createdBy User?   @relation("rateRevisionCreator", fields: [createdById], references: [id])
+
+  @@unique([unitId, effectiveFrom])
+  @@map("unit_rate_revisions")
+}
+
+model UnitStatusChange {
+  id         String     @id @default(uuid()) @db.Uuid
+  companyId  String     @map("company_id") @db.Uuid
+  unitId     String     @map("unit_id") @db.Uuid
+  fromStatus UnitStatus @map("from_status")
+  toStatus   UnitStatus @map("to_status")
+  reason     String?    @db.VarChar(500)
+  actorType  String     @map("actor_type") @db.VarChar(20)
+  actorId    String?    @map("actor_id") @db.Uuid
+  createdAt  DateTime   @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  unit    Unit    @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  actor   User?   @relation("statusChangeActor", fields: [actorId], references: [id])
+
+  @@index([unitId, createdAt])
+  @@map("unit_status_changes")
+}
+
+// ─── Phase 3: Pre-sales — inquiries, assignment, follow-ups ───
+
+model Applicant {
+  id                     String    @id @default(uuid()) @db.Uuid
+  companyId              String    @map("company_id") @db.Uuid
+  name                   String    @db.VarChar(255)
+  primaryPhone           String    @map("primary_phone") @db.VarChar(20)
+  primaryPhoneNormalized String    @map("primary_phone_normalized") @db.VarChar(20)
+  alternatePhones        String[]  @map("alternate_phones")
+  email                  String?   @db.VarChar(255)
+  emailNormalized        String?   @map("email_normalized") @db.VarChar(255)
+  addressLine1           String?   @map("address_line1") @db.VarChar(255)
+  city                   String?   @db.VarChar(100)
+  state                  String?   @db.VarChar(100)
+  pincode                String?   @db.VarChar(10)
+  // Used by the birthday-list report only; optional, never required at intake.
+  dateOfBirth            DateTime? @map("date_of_birth") @db.Date
+  customFields           Json?     @map("custom_fields")
+  // PAN encrypted at rest (AES-256-GCM, PAN_ENCRYPTION_KEY). panMasked is the
+  // display form (e.g. "XXXXX1234X"). panKeyVersion lets a future key rotation
+  // re-encrypt without a schema migration — no rotation logic exists yet.
+  panCiphertext          String?   @map("pan_ciphertext") @db.Text
+  panMasked              String?   @map("pan_masked") @db.VarChar(15)
+  panKeyVersion          Int       @default(1) @map("pan_key_version") @db.SmallInt
+  mergedIntoId           String?   @map("merged_into_id") @db.Uuid
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  company            Company                 @relation(fields: [companyId], references: [id])
+  mergedInto         Applicant?              @relation("applicantMergeChain", fields: [mergedIntoId], references: [id])
+  mergedFrom         Applicant[]             @relation("applicantMergeChain")
+  consents           ApplicantConsent[]
+  survivorOfMerges   ApplicantMerge[]        @relation("mergeSurvivor")
+  absorbedInMerge    ApplicantMerge?         @relation("mergeAbsorbed")
+  distinctPairsAsA   ApplicantDistinctPair[] @relation("distinctPairA")
+  distinctPairsAsB   ApplicantDistinctPair[] @relation("distinctPairB")
+  inquiries          Inquiry[]
+  communicationLogs  CommunicationLog[]
+  addresses          ApplicantAddress[]
+  documents          ApplicantDocument[]
+  primaryBookings    Booking[]               @relation("bookingPrimaryApplicant")
+  coApplicantOf      BookingCoApplicant[]
+  generatedDocuments GeneratedDocument[]
+  documentDispatches DocumentDispatch[]
+
+  @@index([companyId, primaryPhoneNormalized])
+  @@index([companyId, emailNormalized])
+  @@map("applicants")
+}
+
+/// Append-only consent ledger. Current consent = latest row per applicant.
+/// Never updated or deleted — revoking/re-granting inserts a new row.
+model ApplicantConsent {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  applicantId String   @map("applicant_id") @db.Uuid
+  given       Boolean
+  source      String?  @map("source") @db.VarChar(100)
+  actorId     String?  @map("actor_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  company   Company   @relation(fields: [companyId], references: [id])
+  applicant Applicant @relation(fields: [applicantId], references: [id], onDelete: Cascade)
+  actor     User?     @relation("consentActor", fields: [actorId], references: [id])
+
+  @@index([applicantId, createdAt])
+  @@map("applicant_consents")
+}
+
+model ApplicantMerge {
+  id         String   @id @default(uuid()) @db.Uuid
+  companyId  String   @map("company_id") @db.Uuid
+  survivorId String   @map("survivor_id") @db.Uuid
+  mergedId   String   @unique @map("merged_id") @db.Uuid
+  mergedById String?  @map("merged_by_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  company  Company   @relation(fields: [companyId], references: [id])
+  survivor Applicant @relation("mergeSurvivor", fields: [survivorId], references: [id])
+  merged   Applicant @relation("mergeAbsorbed", fields: [mergedId], references: [id])
+  mergedBy User?     @relation("applicantMergeActor", fields: [mergedById], references: [id])
+
+  @@map("applicant_merges")
+}
+
+/// The deliberate opposite of ApplicantMerge: a persisted "these are
+/// different people" decision, not "these are the same." Composes with
+/// merge — once a human decides two applicants sharing a phone/email are
+/// NOT the same person, ApplicantService.findDuplicates() stops flagging
+/// that exact pair again. Always stored with applicantAId < applicantBId
+/// (lexicographic UUID compare, enforced at the service layer — Postgres
+/// has no native "smaller of two UUID columns" constraint), so a lookup
+/// never needs to check both orderings.
+model ApplicantDistinctPair {
+  id           String   @id @default(uuid()) @db.Uuid
+  companyId    String   @map("company_id") @db.Uuid
+  applicantAId String   @map("applicant_a_id") @db.Uuid
+  applicantBId String   @map("applicant_b_id") @db.Uuid
+  decidedById  String?  @map("decided_by_id") @db.Uuid
+  decidedAt    DateTime @default(now()) @map("decided_at")
+
+  company    Company   @relation(fields: [companyId], references: [id])
+  applicantA Applicant @relation("distinctPairA", fields: [applicantAId], references: [id], onDelete: Cascade)
+  applicantB Applicant @relation("distinctPairB", fields: [applicantBId], references: [id], onDelete: Cascade)
+  decidedBy  User?     @relation("applicantDistinctPairDecider", fields: [decidedById], references: [id])
+
+  @@unique([companyId, applicantAId, applicantBId])
+  @@map("applicant_distinct_pairs")
+}
+
+model InquiryTemperature {
+  id        String    @id @default(uuid()) @db.Uuid
+  companyId String    @map("company_id") @db.Uuid
+  name      String    @db.VarChar(255)
+  isActive  Boolean   @default(true) @map("is_active")
+  sortOrder Int       @default(0) @map("sort_order")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  company   Company   @relation(fields: [companyId], references: [id])
+  inquiries Inquiry[]
+
+  @@unique([companyId, name])
+  @@map("inquiry_temperatures")
+}
+
+enum InquiryStatus {
+  OPEN
+  CONTINUED
+  DUMPED
+  SUCCESSFUL
+}
+
+/// Company-configurable sales-pipeline position — orthogonal to
+/// InquiryStatus, not a replacement for it. Status is the coarse
+/// lifecycle disposition (open/paused/dead/won) and stays load-bearing
+/// elsewhere (EscalationService gates on OPEN/CONTINUED; convertedAt is
+/// keyed off the transition into SUCCESSFUL). LeadStage is "where in
+/// OUR pipeline is this lead" — only meaningful while a lead is
+/// OPEN/CONTINUED, but Inquiry.stageId is never cleared on a terminal
+/// transition: which stage a lead died at, or converted from, is the
+/// most actionable drop-off/win metric there is. See feature-completion-
+/// plan.md's Phase 0 (lead stage foundation).
+model LeadStage {
+  id        String   @id @default(uuid()) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  name      String   @db.VarChar(255)
+  sortOrder Int      @default(0) @map("sort_order")
+  isActive  Boolean  @default(true) @map("is_active")
+  /// The stage a newly-created inquiry starts at when the caller doesn't
+  /// specify one. Enforced unique per company by a partial index
+  /// (lead_stages_one_default_per_company, migration SQL) — the actual
+  /// correctness guarantee, not this column alone. The service layer
+  /// also clears the prior default in the same transaction as setting a
+  /// new one, purely so a single request doesn't 409 against its own
+  /// prior default.
+  isDefault Boolean  @default(false) @map("is_default")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  company     Company               @relation(fields: [companyId], references: [id])
+  inquiries   Inquiry[]
+  fromHistory InquiryStageHistory[] @relation("stageHistoryFrom")
+  toHistory   InquiryStageHistory[] @relation("stageHistoryTo")
+
+  @@unique([companyId, name])
+  @@map("lead_stages")
+}
+
+/// convertedAt: see the field's own comment — added because the dashboard
+/// needs a conversion DATE that does not move when someone edits a closed
+/// lead.
+model Inquiry {
+  id                  String        @id @default(uuid()) @db.Uuid
+  companyId           String        @map("company_id") @db.Uuid
+  applicantId         String        @map("applicant_id") @db.Uuid
+  projectId           String?       @map("project_id") @db.Uuid
+  sourceId            String?       @map("source_id") @db.Uuid
+  inquiryTypeId       String?       @map("inquiry_type_id") @db.Uuid
+  budgetMinPaise      BigInt?       @map("budget_min_paise")
+  budgetMaxPaise      BigInt?       @map("budget_max_paise")
+  preferredUnitTypeId String?       @map("preferred_unit_type_id") @db.Uuid
+  temperatureId       String?       @map("temperature_id") @db.Uuid
+  /// Company-configurable pipeline position — see LeadStage's own doc
+  /// comment. Deliberately NEVER cleared on a status transition to
+  /// DUMPED/SUCCESSFUL; only UI/report queries scope by status.
+  stageId             String?       @map("stage_id") @db.Uuid
+  assignedToId        String?       @map("assigned_to_id") @db.Uuid
+  // Who created this inquiry, when a human did (interactive create()).
+  // Null for machine-driven intake (inbound lead API, bulk import) — there
+  // is no human creator to attribute those to. Drives the creator-retains
+  // assignment policy in InquiryService.create(); never mutated after.
+  createdById         String?       @map("created_by_id") @db.Uuid
+  status              InquiryStatus @default(OPEN)
+  /// When this inquiry last became SUCCESSFUL. Written by
+  /// InquiryService.update() on the transition INTO that status and
+  /// cleared on any transition out of it — deliberately not derived from
+  /// updatedAt, which every unrelated edit bumps: keying the dashboard's
+  /// conversion figure off updatedAt meant editing a lead closed months
+  /// ago silently re-dated it into the current month and moved a
+  /// manager's team-performance number. Nullable, and null for rows
+  /// closed before this column existed only where the backfill had
+  /// nothing better to use.
+  convertedAt         DateTime?     @map("converted_at")
+  nextFollowupAt      DateTime?     @map("next_followup_at")
+  lastEscalatedAt     DateTime?     @map("last_escalated_at")
+  customFields        Json?         @map("custom_fields")
+  createdAt           DateTime      @default(now()) @map("created_at")
+  updatedAt           DateTime      @updatedAt @map("updated_at")
+
+  company            Company                     @relation(fields: [companyId], references: [id])
+  applicant          Applicant                   @relation(fields: [applicantId], references: [id])
+  project            Project?                    @relation(fields: [projectId], references: [id])
+  source             InquirySource?              @relation(fields: [sourceId], references: [id])
+  inquiryType        InquiryType?                @relation(fields: [inquiryTypeId], references: [id])
+  preferredUnitType  UnitType?                   @relation(fields: [preferredUnitTypeId], references: [id])
+  temperature        InquiryTemperature?         @relation(fields: [temperatureId], references: [id])
+  stage              LeadStage?                  @relation(fields: [stageId], references: [id])
+  assignedTo         User?                       @relation("inquiryAssignee", fields: [assignedToId], references: [id])
+  createdBy          User?                       @relation("inquiryCreator", fields: [createdById], references: [id])
+  followUps          FollowUp[]
+  assignments        InquiryAssignment[]
+  stageHistory       InquiryStageHistory[]
+  dispositionHistory InquiryDispositionHistory[]
+  communicationLogs  CommunicationLog[]
+
+  @@index([companyId, assignedToId, status])
+  @@index([companyId, nextFollowupAt])
+  @@index([companyId, status, createdAt])
+  /// Serves the dashboard's per-scope conversion counts.
+  @@index([companyId, convertedAt])
+  @@index([companyId, stageId])
+  @@map("inquiries")
+}
+
+model InquiryAssignment {
+  id             String   @id @default(uuid()) @db.Uuid
+  companyId      String   @map("company_id") @db.Uuid
+  inquiryId      String   @map("inquiry_id") @db.Uuid
+  fromUserId     String?  @map("from_user_id") @db.Uuid
+  toUserId       String   @map("to_user_id") @db.Uuid
+  assignmentType String   @map("assignment_type") @db.VarChar(20)
+  actorId        String?  @map("actor_id") @db.Uuid
+  reason         String?  @db.VarChar(500)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  company  Company @relation(fields: [companyId], references: [id])
+  inquiry  Inquiry @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+  fromUser User?   @relation("assignmentFrom", fields: [fromUserId], references: [id])
+  toUser   User    @relation("assignmentTo", fields: [toUserId], references: [id])
+  actor    User?   @relation("assignmentActor", fields: [actorId], references: [id])
+
+  @@index([inquiryId, createdAt])
+  @@map("inquiry_assignments")
+}
+
+/// One row per stage transition — including the initial null -> default
+/// assignment at creation, so history is gap-free from row one. Mirrors
+/// InquiryAssignment's shape exactly (from/to/actor/createdAt). Written
+/// by every inquiry-creation path (InquiryService.create,
+/// InquiryService.createFromLead, InquiryImportService's bulk import)
+/// and by InquiryService.update whenever stageId changes, plus a bulk
+/// write when a stage is deactivated-with-reassignment
+/// (LeadStageService). Never backfilled or corrected in place — a
+/// wrong transition gets a new row, same append-only discipline as
+/// every other history table in this codebase.
+///
+/// isAdministrative distinguishes a real sales-pipeline movement (a rep
+/// advancing a lead, or the initial default-stage assignment at
+/// creation) from a bulk system-driven move — currently only
+/// LeadStageService.reassignOccupants, which can move thousands of
+/// leads onto one target stage in a single request when an admin
+/// deactivates an occupied stage, often moving them BACKWARD through
+/// the pipeline. Written once, at insert time, and never revisited —
+/// same now-or-never reasoning as this table's own existence: once a
+/// row exists, there is no way to tell an administrative move from a
+/// real one after the fact except this flag. Phase 3's funnel report
+/// must exclude isAdministrative rows by default, or a single stage
+/// retirement would look like thousands of leads reaching (or
+/// regressing into) that stage on one date.
+model InquiryStageHistory {
+  id               String   @id @default(uuid()) @db.Uuid
+  companyId        String   @map("company_id") @db.Uuid
+  inquiryId        String   @map("inquiry_id") @db.Uuid
+  fromStageId      String?  @map("from_stage_id") @db.Uuid
+  toStageId        String   @map("to_stage_id") @db.Uuid
+  changedById      String?  @map("changed_by_id") @db.Uuid
+  /// True only for LeadStageService.reassignOccupants' bulk moves.
+  /// Every other writer (inquiry creation, the InquiryDetail stage
+  /// picker) leaves this false — those are real pipeline movements.
+  isAdministrative Boolean  @default(false) @map("is_administrative")
+  changedAt        DateTime @default(now()) @map("changed_at")
+
+  company   Company    @relation(fields: [companyId], references: [id])
+  inquiry   Inquiry    @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+  fromStage LeadStage? @relation("stageHistoryFrom", fields: [fromStageId], references: [id])
+  toStage   LeadStage  @relation("stageHistoryTo", fields: [toStageId], references: [id])
+  changedBy User?      @relation("stageHistoryChangedBy", fields: [changedById], references: [id])
+
+  @@index([companyId, inquiryId, changedAt])
+  @@map("inquiry_stage_history")
+}
+
+/// Follow-Up Page spec gap #2 (internal plan followup-spec-gap-analysis.md,
+/// SOP rule 5): "the SOP screenshot shows a reason-selection control with
+/// multiple possible reasons, but the textual SOP does not provide a
+/// canonical complete list ... treated as configurable master data."
+/// Deliberately seeded with ZERO default rows, unlike LeadStage — the
+/// SOP gave real example Response values worth seeding; it explicitly
+/// does NOT give real Dump Reason values, so inventing some here would
+/// be exactly the kind of guess this project's own review keeps getting
+/// burned by. A company must configure at least one before Dump becomes
+/// usable, which is the correct, honest outcome.
+model DumpReason {
+  id        String   @id @default(uuid()) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  name      String   @db.VarChar(255)
+  isActive  Boolean  @default(true) @map("is_active")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  company Company                     @relation(fields: [companyId], references: [id])
+  history InquiryDispositionHistory[]
+
+  @@unique([companyId, name])
+  @@map("dump_reasons")
+}
+
+/// Closes the one axis of three (companyId, inquiryId) that lacked a
+/// dedicated history table — stage transitions have InquiryStageHistory,
+/// ownership transitions have InquiryAssignment, but InquiryStatus itself
+/// (OPEN/CONTINUED/DUMPED/SUCCESSFUL) was a plain column overwritten in
+/// place with no history row (see the gap analysis's Definition-of-Done
+/// item 23: "true for stage and ownership; false for status itself").
+/// Written on EVERY status transition, including the initial null->OPEN
+/// at creation, for the same gap-free-from-row-one reason
+/// InquiryStageHistory's own doc comment gives — not just for DUMPED.
+/// `reasonId`/`remarks` are generic, nullable columns populated only
+/// when the transition needs them (currently: only DUMPED does, per SOP
+/// rule 5) — same "one optional column, used when relevant" shape as
+/// InquiryAssignment.reason, not a Dump-specific table.
+model InquiryDispositionHistory {
+  id          String         @id @default(uuid()) @db.Uuid
+  companyId   String         @map("company_id") @db.Uuid
+  inquiryId   String         @map("inquiry_id") @db.Uuid
+  fromStatus  InquiryStatus? @map("from_status")
+  toStatus    InquiryStatus  @map("to_status")
+  reasonId    String?        @map("reason_id") @db.Uuid
+  remarks     String?        @db.Text
+  changedById String?        @map("changed_by_id") @db.Uuid
+  changedAt   DateTime       @default(now()) @map("changed_at")
+
+  company   Company     @relation(fields: [companyId], references: [id])
+  inquiry   Inquiry     @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+  reason    DumpReason? @relation(fields: [reasonId], references: [id])
+  changedBy User?       @relation("dispositionHistoryChangedBy", fields: [changedById], references: [id])
+
+  @@index([companyId, inquiryId, changedAt])
+  @@map("inquiry_disposition_history")
+}
+
+model ProjectAssignmentPool {
+  id             String    @id @default(uuid()) @db.Uuid
+  companyId      String    @map("company_id") @db.Uuid
+  projectId      String    @map("project_id") @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  isActive       Boolean   @default(true) @map("is_active")
+  pausedReason   String?   @map("paused_reason") @db.VarChar(100)
+  lastAssignedAt DateTime? @map("last_assigned_at") @db.Timestamp(6)
+  sortOrder      Int       @default(0) @map("sort_order")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation("assignmentPoolMember", fields: [userId], references: [id])
+
+  @@unique([projectId, userId])
+  @@index([companyId, projectId, isActive])
+  @@map("project_assignment_pools")
+}
+
+enum FollowUpOutcome {
+  COMPLETED
+  NO_RESPONSE
+  RESCHEDULED
+  NOT_INTERESTED
+  CONVERTED
+}
+
+model FollowUp {
+  id            String           @id @default(uuid()) @db.Uuid
+  companyId     String           @map("company_id") @db.Uuid
+  inquiryId     String           @map("inquiry_id") @db.Uuid
+  typeId        String?          @map("follow_up_type_id") @db.Uuid
+  notes         String?          @db.Text
+  outcome       FollowUpOutcome?
+  /// When the interaction itself happened — distinct from `createdAt`
+  /// (when the row was saved) and from `nextActionAt` (when the NEXT one
+  /// is due). User-settable so a rep can log a call that happened
+  /// yesterday; defaults to the injected Clock's `now()` when omitted
+  /// (set in FollowUpService, not relied on as a bare DB default, for
+  /// the same testability reason every other Clock-driven field in this
+  /// codebase is set explicitly).
+  interactionAt DateTime         @default(now()) @map("interaction_at")
+  nextActionAt  DateTime?        @map("next_action_at")
+  scheduledAt   DateTime?        @map("scheduled_at")
+  venue         String?          @db.VarChar(255)
+  createdById   String?          @map("created_by_id") @db.Uuid
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @updatedAt @map("updated_at")
+
+  company   Company       @relation(fields: [companyId], references: [id])
+  inquiry   Inquiry       @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+  type      FollowUpType? @relation(fields: [typeId], references: [id])
+  createdBy User?         @relation("followUpCreator", fields: [createdById], references: [id])
+
+  @@index([companyId, inquiryId, createdAt])
+  @@index([companyId, nextActionAt])
+  @@map("follow_ups")
+}
+
+model SmsTemplate {
+  id            String   @id @default(uuid()) @db.Uuid
+  companyId     String   @map("company_id") @db.Uuid
+  name          String   @db.VarChar(255)
+  dltTemplateId String   @map("dlt_template_id") @db.VarChar(50)
+  senderId      String   @map("sender_id") @db.VarChar(11)
+  headerId      String?  @map("header_id") @db.VarChar(50)
+  body          String   @db.Text
+  isActive      Boolean  @default(true) @map("is_active")
+  sortOrder     Int      @default(0) @map("sort_order")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+  company       Company  @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, name])
+  @@map("sms_templates")
+}
+
+enum CommunicationChannel {
+  EMAIL
+  SMS
+}
+
+enum CommunicationStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+/// Append-only send ledger. applicantId is NEVER reassigned on applicant
+/// merge — it always identifies the original recipient of the message,
+/// even if that applicant is later merged into a survivor (see CLAUDE.md
+/// Phase 3 decisions).
+model CommunicationLog {
+  id                String               @id @default(uuid()) @db.Uuid
+  companyId         String               @map("company_id") @db.Uuid
+  inquiryId         String?              @map("inquiry_id") @db.Uuid
+  applicantId       String               @map("applicant_id") @db.Uuid
+  channel           CommunicationChannel
+  toAddress         String               @map("to_address") @db.VarChar(255)
+  subject           String?              @db.VarChar(500)
+  body              String               @db.Text
+  status            CommunicationStatus  @default(QUEUED)
+  providerMessageId String?              @map("provider_message_id") @db.VarChar(255)
+  errorMessage      String?              @map("error_message") @db.Text
+  sentAt            DateTime?            @map("sent_at")
+  createdById       String?              @map("created_by_id") @db.Uuid
+  createdAt         DateTime             @default(now()) @map("created_at")
+
+  company   Company   @relation(fields: [companyId], references: [id])
+  inquiry   Inquiry?  @relation(fields: [inquiryId], references: [id], onDelete: SetNull)
+  applicant Applicant @relation(fields: [applicantId], references: [id])
+  createdBy User?     @relation("commLogCreator", fields: [createdById], references: [id])
+
+  @@index([companyId, applicantId, createdAt])
+  @@map("communication_logs")
+}
+
+// ─── Phase 4: Financial core — bookings, ledger, receipts ─────
+//
+// Relation policy for Phase 4: the core financial graph (Booking, Installment,
+// LedgerEntry, Receipt, …) uses full Prisma relations. Master/config FKs
+// (chargeTypeId, gstRateId, bankId, receiptTypeId, interestRuleId,
+// transferFeeRuleId, cancellationRuleId, paymentPlanTemplateId, documentTypeId)
+// and user FKs (createdById, approvedById, verifiedById, uploadedById) are
+// plain @db.Uuid scalars WITHOUT Prisma relations — their FK constraints are
+// added at the DB level in the migration. This keeps User and the master
+// models from accumulating dozens of back-relations while preserving
+// referential integrity in Postgres.
+
+enum AddressType {
+  OFFICE
+  PERMANENT
+  PRESENT
+}
+
+model ApplicantAddress {
+  id          String      @id @default(uuid()) @db.Uuid
+  companyId   String      @map("company_id") @db.Uuid
+  applicantId String      @map("applicant_id") @db.Uuid
+  addressType AddressType @map("address_type")
+  line1       String      @db.VarChar(255)
+  line2       String?     @db.VarChar(255)
+  city        String?     @db.VarChar(100)
+  state       String?     @db.VarChar(100)
+  stateCode   String?     @map("state_code") @db.VarChar(2)
+  pincode     String?     @db.VarChar(10)
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  company   Company   @relation(fields: [companyId], references: [id])
+  applicant Applicant @relation(fields: [applicantId], references: [id], onDelete: Cascade)
+
+  @@unique([applicantId, addressType])
+  @@map("applicant_addresses")
+}
+
+model ApplicantDocument {
+  id             String   @id @default(uuid()) @db.Uuid
+  companyId      String   @map("company_id") @db.Uuid
+  applicantId    String   @map("applicant_id") @db.Uuid
+  documentTypeId String?  @map("document_type_id") @db.Uuid
+  storedName     String   @map("stored_name") @db.VarChar(255)
+  originalName   String   @map("original_name") @db.VarChar(255)
+  mimeType       String   @map("mime_type") @db.VarChar(100)
+  sizeBytes      Int      @map("size_bytes")
+  uploadedById   String?  @map("uploaded_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  company   Company   @relation(fields: [companyId], references: [id])
+  applicant Applicant @relation(fields: [applicantId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, applicantId])
+  @@map("applicant_documents")
+}
+
+model CancellationRule {
+  id                   String   @id @default(uuid()) @db.Uuid
+  companyId            String   @map("company_id") @db.Uuid
+  name                 String   @db.VarChar(255)
+  deductionType        String   @map("deduction_type") @db.VarChar(20) // PERCENT | FLAT
+  deductionPercent     Decimal? @map("deduction_percent") @db.Decimal(5, 2)
+  deductionAmountPaise BigInt?  @map("deduction_amount_paise")
+  forfeitBookingAmount Boolean  @default(false) @map("forfeit_booking_amount")
+  isActive             Boolean  @default(true) @map("is_active")
+  sortOrder            Int      @default(0) @map("sort_order")
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+  company              Company  @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, name])
+  @@map("cancellation_rules")
+}
+
+enum BookingStatus {
+  APPLICATION
+  BOOKED
+  ALLOTTED
+  REGISTERED
+  CANCELLED
+  SURRENDERED
+  TRANSFERRED_OUT
+}
+
+model Booking {
+  id                     String        @id @default(uuid()) @db.Uuid
+  companyId              String        @map("company_id") @db.Uuid
+  unitId                 String        @map("unit_id") @db.Uuid
+  primaryApplicantId     String        @map("primary_applicant_id") @db.Uuid
+  bookingNumber          String        @map("booking_number") @db.VarChar(40)
+  status                 BookingStatus @default(APPLICATION)
+  agreedPricePaise       BigInt        @map("agreed_price_paise")
+  // Snapshot of the GST place-of-supply state code, taken at booking and
+  // immutable thereafter. Per IGST Act §12(3)(a), the place of supply of
+  // services directly in relation to immovable property is the LOCATION OF
+  // THE PROPERTY — not the customer's residential state. Defaulted from the
+  // project/area-location state at creation, overridable then, frozen after.
+  // Do not "fix" this to follow the applicant's address.
+  placeOfSupplyStateCode String?       @map("place_of_supply_state_code") @db.VarChar(2)
+  paymentPlanTemplateId  String?       @map("payment_plan_template_id") @db.Uuid
+  // Interest rule for overdue installments (Phase 4). Null = no delay interest.
+  // Scalar + DB-level FK (no Prisma relation).
+  interestRuleId         String?       @map("interest_rule_id") @db.Uuid
+  // Delay interest runs only from this date (v0.9): the day a rule was
+  // attached or changed, or the transfer date on a transferred booking. Null
+  // with no rule. Accrual starts from the latest of this, the installment's
+  // due date and the last accrual's end.
+  interestFromDate       DateTime?     @map("interest_from_date") @db.Date
+  // Sourcing broker (Phase 5). Null = unsourced booking, no commission/NOC
+  // gating at all. Scalar + DB-level FK (no Prisma relation), same policy
+  // as interestRuleId above — set by a Phase 5 controller-layer call after
+  // the booking exists, never by BookingService itself.
+  brokerId               String?       @map("broker_id") @db.Uuid
+  /// The inquiry this booking converted from (Follow-Up Page spec's
+  /// Successful->Booking gap). Null = a booking with no recorded source
+  /// lead. Scalar + DB-level FK (no Prisma relation), same policy as
+  /// brokerId/interestRuleId above — set by
+  /// InquiryService.attachBooking(), a separate controller-layer call
+  /// after the booking exists, never by BookingService itself. One
+  /// inquiry converts to at most one booking, enforced by a partial
+  /// unique index (bookings_source_inquiry_id_key, migration SQL) — not
+  /// this column alone; see the index's own comment for why.
+  sourceInquiryId        String?       @map("source_inquiry_id") @db.Uuid
+  bookingDate            DateTime      @map("booking_date") @db.Date
+  allotmentDate          DateTime?     @map("allotment_date") @db.Date
+  registrationDate       DateTime?     @map("registration_date") @db.Date
+  cancelledAt            DateTime?     @map("cancelled_at")
+  createdById            String?       @map("created_by_id") @db.Uuid
+  createdAt              DateTime      @default(now()) @map("created_at")
+  updatedAt              DateTime      @updatedAt @map("updated_at")
+
+  company            Company              @relation(fields: [companyId], references: [id])
+  unit               Unit                 @relation(fields: [unitId], references: [id])
+  primaryApplicant   Applicant            @relation("bookingPrimaryApplicant", fields: [primaryApplicantId], references: [id])
+  coApplicants       BookingCoApplicant[]
+  costLines          BookingCostLine[]
+  paymentPlans       PaymentPlan[]
+  installments       Installment[]
+  ledgerEntries      LedgerEntry[]
+  receipts           Receipt[]
+  transfersFrom      Transfer[]           @relation("transferFrom")
+  transfersTo        Transfer[]           @relation("transferTo")
+  cancellations      Cancellation[]
+  refunds            Refund[]
+  paymentVouchers    PaymentVoucher[]
+  extraCharges       ExtraCharge[]
+  tdsDeductions      TdsDeduction[]
+  interestAccruals   InterestAccrual[]
+  generatedDocuments GeneratedDocument[]
+  documentDispatches DocumentDispatch[]
+
+  @@unique([companyId, bookingNumber])
+  @@index([companyId, status])
+  @@index([companyId, unitId])
+  @@map("bookings")
+}
+
+model BookingCoApplicant {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  bookingId   String   @map("booking_id") @db.Uuid
+  applicantId String   @map("applicant_id") @db.Uuid
+  ordinal     Int      @default(2)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  company   Company   @relation(fields: [companyId], references: [id])
+  booking   Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  applicant Applicant @relation(fields: [applicantId], references: [id])
+
+  @@unique([bookingId, applicantId])
+  @@map("booking_co_applicants")
+}
+
+enum CostLineKind {
+  BASE
+  PLC
+  PARKING
+  CLUB
+  MAINTENANCE
+  OTHER
+}
+
+/// Snapshot of a booking's agreed cost breakup, taken at booking time.
+/// The GST rate is captured here (gstRatePercentSnapshot) and immutable —
+/// re-pricing the charge master later never changes an existing booking.
+model BookingCostLine {
+  id                     String       @id @default(uuid()) @db.Uuid
+  companyId              String       @map("company_id") @db.Uuid
+  bookingId              String       @map("booking_id") @db.Uuid
+  kind                   CostLineKind
+  chargeTypeId           String?      @map("charge_type_id") @db.Uuid
+  label                  String       @db.VarChar(255)
+  baseAmountPaise        BigInt       @map("base_amount_paise")
+  gstRateId              String?      @map("gst_rate_id") @db.Uuid
+  gstRatePercentSnapshot Decimal      @default(0) @map("gst_rate_percent_snapshot") @db.Decimal(5, 2)
+  cgstPaise              BigInt       @default(0) @map("cgst_paise")
+  sgstPaise              BigInt       @default(0) @map("sgst_paise")
+  igstPaise              BigInt       @default(0) @map("igst_paise")
+  lineTotalPaise         BigInt       @map("line_total_paise")
+  sortOrder              Int          @default(0) @map("sort_order")
+  createdAt              DateTime     @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, bookingId])
+  @@map("booking_cost_lines")
+}
+
+model PaymentPlan {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  bookingId   String   @map("booking_id") @db.Uuid
+  templateId  String?  @map("template_id") @db.Uuid
+  name        String   @db.VarChar(255)
+  isCustom    Boolean  @default(false) @map("is_custom")
+  version     Int      @default(1)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  company      Company       @relation(fields: [companyId], references: [id])
+  booking      Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  installments Installment[]
+
+  @@index([companyId, bookingId])
+  @@map("payment_plans")
+}
+
+enum InstallmentStatus {
+  UNPAID
+  PART_PAID
+  PAID
+}
+
+/// An installment is FROZEN (immutable, may not be edited or regenerated)
+/// exactly when allocatedPaise > 0. There is no separate isFrozen column —
+/// allocatedPaise (a maintained cache of Σ ReceiptAllocation) is the single
+/// source of truth for the freeze rule (see CLAUDE.md Phase 4 decisions).
+model Installment {
+  id               String            @id @default(uuid()) @db.Uuid
+  companyId        String            @map("company_id") @db.Uuid
+  bookingId        String            @map("booking_id") @db.Uuid
+  planId           String            @map("plan_id") @db.Uuid
+  seq              Int
+  label            String            @db.VarChar(255)
+  /// Snapshotted from the template milestone at instantiation (same
+  /// discipline as milestonePercent below) — never re-read from the
+  /// template later, so a template edit can't retroactively change what
+  /// an already-instantiated installment is.
+  milestoneType    MilestoneType     @default(DATE_LINKED) @map("milestone_type")
+  /// The source PaymentPlanMilestone.seq this row was instantiated from
+  /// (joined with PaymentPlan.templateId, since Installment has no direct
+  /// templateId of its own) — NULL for custom-plan installments, which
+  /// have no source milestone. This is what a bulk stage raise matches
+  /// against: (plan.templateId, milestoneSeq) is a stage's true identity
+  /// within one project. Matching by milestonePercent or label alone
+  /// would be wrong — two different milestones in the same template can
+  /// share a percent (the seed's own Excavation/Plinth are both 15%).
+  milestoneSeq     Int?              @map("milestone_seq")
+  /// NULL means "not yet due" — true only for an unraised STAGE_LINKED
+  /// installment. See internal plan construction-linked-demand-fix.md §2 for
+  /// the full, enumerated list of every consumer's null-handling.
+  dueDate          DateTime?         @map("due_date") @db.Date
+  amountPaise      BigInt            @map("amount_paise")
+  milestonePercent Decimal?          @map("milestone_percent") @db.Decimal(6, 3)
+  allocatedPaise   BigInt            @default(0) @map("allocated_paise")
+  status           InstallmentStatus @default(UNPAID)
+  isActive         Boolean           @default(true) @map("is_active")
+  stageRaiseId     String?           @map("stage_raise_id") @db.Uuid
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+
+  company     Company             @relation(fields: [companyId], references: [id])
+  booking     Booking             @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  plan        PaymentPlan         @relation(fields: [planId], references: [id], onDelete: Cascade)
+  stageRaise  StageRaise?         @relation(fields: [stageRaiseId], references: [id])
+  allocations ReceiptAllocation[]
+
+  @@index([companyId, bookingId])
+  @@index([companyId, dueDate])
+  @@map("installments")
+}
+
+enum LedgerEntryType {
+  CHARGE
+  EXTRA_CHARGE
+  RECEIPT_ALLOC
+  INTEREST
+  INTEREST_WAIVER
+  BOUNCE_REVERSAL
+  BOUNCE_CHARGE
+  REFUND_APPROVED
+  REFUND_BOUNCE_REVERSAL
+  TRANSFER_CARRY_OUT
+  TRANSFER_CARRY_IN
+  TRANSFER_FEE
+  CANCELLATION_SETTLEMENT
+  CANCELLATION_DEDUCTION
+  TDS_RECEIVABLE
+  TDS_CERT_ADJUSTMENT
+  ADJUSTMENT
+}
+
+/// APPEND-ONLY. The booking balance is DEFINED as SUM(signed_amount_paise).
+/// Positive = debit (customer owes); negative = credit (customer paid/credited).
+/// Corrections are new negating rows referencing reversalOfEntryId — never an
+/// UPDATE or DELETE. A DB trigger forbids UPDATE/DELETE on this table.
+model LedgerEntry {
+  id                String          @id @default(uuid()) @db.Uuid
+  companyId         String          @map("company_id") @db.Uuid
+  bookingId         String          @map("booking_id") @db.Uuid
+  entryType         LedgerEntryType @map("entry_type")
+  signedAmountPaise BigInt          @map("signed_amount_paise")
+  installmentId     String?         @map("installment_id") @db.Uuid
+  receiptId         String?         @map("receipt_id") @db.Uuid
+  reversalOfEntryId String?         @map("reversal_of_entry_id") @db.Uuid
+  reason            String?         @db.VarChar(500)
+  effectiveDate     DateTime        @map("effective_date") @db.Date
+  createdById       String?         @map("created_by_id") @db.Uuid
+  createdAt         DateTime        @default(now()) @map("created_at")
+
+  company    Company       @relation(fields: [companyId], references: [id])
+  booking    Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  receipt    Receipt?      @relation(fields: [receiptId], references: [id])
+  reversalOf LedgerEntry?  @relation("ledgerReversal", fields: [reversalOfEntryId], references: [id])
+  reversedBy LedgerEntry[] @relation("ledgerReversal")
+
+  @@index([companyId, bookingId])
+  @@index([companyId, entryType])
+  @@map("ledger_entries")
+}
+
+enum ReceiptMode {
+  CASH
+  CHEQUE
+  DD
+  NEFT
+  RTGS
+  UPI
+  CARD
+}
+
+enum ChequeClearanceStatus {
+  NOT_APPLICABLE
+  RECEIVED
+  DEPOSITED
+  CLEARED
+  BOUNCED
+}
+
+model Receipt {
+  id               String                @id @default(uuid()) @db.Uuid
+  companyId        String                @map("company_id") @db.Uuid
+  bookingId        String                @map("booking_id") @db.Uuid
+  receiptNumber    String                @map("receipt_number") @db.VarChar(40)
+  fyLabel          String                @map("fy_label") @db.VarChar(9)
+  seqValue         Int                   @map("seq_value")
+  receiptDate      DateTime              @map("receipt_date") @db.Date
+  mode             ReceiptMode
+  grossAmountPaise BigInt                @map("gross_amount_paise")
+  receiptTypeId    String?               @map("receipt_type_id") @db.Uuid
+  bankId           String?               @map("bank_id") @db.Uuid
+  instrumentNumber String?               @map("instrument_number") @db.VarChar(50)
+  instrumentDate   DateTime?             @map("instrument_date") @db.Date
+  utr              String?               @db.VarChar(50)
+  clearanceStatus  ChequeClearanceStatus @default(NOT_APPLICABLE) @map("clearance_status")
+  isReversed       Boolean               @default(false) @map("is_reversed")
+  reversalReason   String?               @map("reversal_reason") @db.VarChar(500)
+  reprintCount     Int                   @default(0) @map("reprint_count")
+  createdById      String?               @map("created_by_id") @db.Uuid
+  createdAt        DateTime              @default(now()) @map("created_at")
+  updatedAt        DateTime              @updatedAt @map("updated_at")
+
+  company       Company             @relation(fields: [companyId], references: [id])
+  booking       Booking             @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  allocations   ReceiptAllocation[]
+  chequeEvents  ChequeStatusEvent[]
+  ledgerEntries LedgerEntry[]
+  tdsDeductions TdsDeduction[]
+
+  @@unique([companyId, receiptNumber])
+  @@index([companyId, bookingId])
+  @@map("receipts")
+}
+
+/// APPEND-ONLY. Which installment(s) a receipt settled. Σ allocations ==
+/// receipt gross. A DB trigger forbids UPDATE/DELETE.
+model ReceiptAllocation {
+  id            String   @id @default(uuid()) @db.Uuid
+  companyId     String   @map("company_id") @db.Uuid
+  receiptId     String   @map("receipt_id") @db.Uuid
+  installmentId String   @map("installment_id") @db.Uuid
+  amountPaise   BigInt   @map("amount_paise")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  company     Company     @relation(fields: [companyId], references: [id])
+  receipt     Receipt     @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  installment Installment @relation(fields: [installmentId], references: [id])
+
+  @@index([companyId, installmentId])
+  @@map("receipt_allocations")
+}
+
+/// APPEND-ONLY cheque lifecycle log. The cached Receipt.clearanceStatus is
+/// derived from the latest event. A DB trigger forbids UPDATE/DELETE.
+model ChequeStatusEvent {
+  id          String                @id @default(uuid()) @db.Uuid
+  companyId   String                @map("company_id") @db.Uuid
+  receiptId   String                @map("receipt_id") @db.Uuid
+  status      ChequeClearanceStatus
+  eventDate   DateTime              @map("event_date") @db.Date
+  reason      String?               @db.VarChar(500)
+  createdById String?               @map("created_by_id") @db.Uuid
+  createdAt   DateTime              @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  receipt Receipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, receiptId, createdAt])
+  @@map("cheque_status_events")
+}
+
+/// Gap-free document-number allocator. Incremented inside the same
+/// transaction as the row it numbers (e.g. a receipt); a rolled-back
+/// transaction releases its number, so committed rows are strictly
+/// contiguous per (company, kind, scope). Not append-only — it is a counter.
+model NumberSequence {
+  id         String   @id @default(uuid()) @db.Uuid
+  companyId  String   @map("company_id") @db.Uuid
+  kind       String   @db.VarChar(30) // RECEIPT | BOOKING | …
+  scopeLabel String   @map("scope_label") @db.VarChar(20) // FY label, or GLOBAL
+  nextValue  Int      @default(1) @map("next_value")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, kind, scopeLabel])
+  @@map("number_sequences")
+}
+
+enum TransferType {
+  UNIT
+  APPLICANT
+}
+
+model Transfer {
+  id                String       @id @default(uuid()) @db.Uuid
+  companyId         String       @map("company_id") @db.Uuid
+  fromBookingId     String       @map("from_booking_id") @db.Uuid
+  toBookingId       String?      @map("to_booking_id") @db.Uuid
+  transferType      TransferType @map("transfer_type")
+  transferFeeRuleId String?      @map("transfer_fee_rule_id") @db.Uuid
+  transferFeePaise  BigInt       @default(0) @map("transfer_fee_paise")
+  carryForwardPaise BigInt       @map("carry_forward_paise")
+  reason            String?      @db.VarChar(500)
+  createdById       String?      @map("created_by_id") @db.Uuid
+  createdAt         DateTime     @default(now()) @map("created_at")
+
+  company     Company  @relation(fields: [companyId], references: [id])
+  fromBooking Booking  @relation("transferFrom", fields: [fromBookingId], references: [id])
+  toBooking   Booking? @relation("transferTo", fields: [toBookingId], references: [id])
+
+  @@index([companyId, fromBookingId])
+  @@map("transfers")
+}
+
+enum CancellationType {
+  CANCEL
+  SURRENDER
+}
+
+model Cancellation {
+  id                    String           @id @default(uuid()) @db.Uuid
+  companyId             String           @map("company_id") @db.Uuid
+  bookingId             String           @map("booking_id") @db.Uuid
+  cancellationType      CancellationType @map("cancellation_type")
+  cancellationRuleId    String?          @map("cancellation_rule_id") @db.Uuid
+  deductionTypeSnapshot String           @map("deduction_type_snapshot") @db.VarChar(20)
+  deductionPaise        BigInt           @map("deduction_paise")
+  refundablePaise       BigInt           @map("refundable_paise")
+  reason                String?          @db.VarChar(500)
+  createdById           String?          @map("created_by_id") @db.Uuid
+  createdAt             DateTime         @default(now()) @map("created_at")
+
+  company Company  @relation(fields: [companyId], references: [id])
+  booking Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  refunds Refund[]
+
+  @@index([companyId, bookingId])
+  @@map("cancellations")
+}
+
+enum RefundStatus {
+  REQUESTED
+  APPROVED
+  PAID
+  REJECTED
+}
+
+model Refund {
+  id             String       @id @default(uuid()) @db.Uuid
+  companyId      String       @map("company_id") @db.Uuid
+  bookingId      String       @map("booking_id") @db.Uuid
+  cancellationId String?      @map("cancellation_id") @db.Uuid
+  amountPaise    BigInt       @map("amount_paise")
+  status         RefundStatus @default(REQUESTED)
+  mode           ReceiptMode?
+  approvedById   String?      @map("approved_by_id") @db.Uuid
+  approvedAt     DateTime?    @map("approved_at")
+  createdById    String?      @map("created_by_id") @db.Uuid
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  company      Company          @relation(fields: [companyId], references: [id])
+  booking      Booking          @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  cancellation Cancellation?    @relation(fields: [cancellationId], references: [id])
+  vouchers     PaymentVoucher[]
+
+  @@index([companyId, bookingId])
+  @@map("refunds")
+}
+
+enum VoucherStatus {
+  ISSUED
+  CLEARED
+  BOUNCED
+}
+
+/// Records actual cash/bank OUTFLOW (e.g. a refund payout). Separate from the
+/// customer sub-ledger: the ledger recognises the refund OBLIGATION at
+/// approval (REFUND_APPROVED debit); this voucher records the SETTLEMENT at
+/// payment. A bounced refund cheque re-opens the obligation via a
+/// REFUND_BOUNCE_REVERSAL ledger entry. See CLAUDE.md Phase 4 decisions.
+model PaymentVoucher {
+  id               String        @id @default(uuid()) @db.Uuid
+  companyId        String        @map("company_id") @db.Uuid
+  bookingId        String        @map("booking_id") @db.Uuid
+  refundId         String?       @map("refund_id") @db.Uuid
+  amountPaise      BigInt        @map("amount_paise")
+  mode             ReceiptMode
+  bankId           String?       @map("bank_id") @db.Uuid
+  instrumentNumber String?       @map("instrument_number") @db.VarChar(50)
+  instrumentDate   DateTime?     @map("instrument_date") @db.Date
+  status           VoucherStatus @default(ISSUED)
+  createdById      String?       @map("created_by_id") @db.Uuid
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  refund  Refund? @relation(fields: [refundId], references: [id])
+
+  @@index([companyId, bookingId])
+  @@map("payment_vouchers")
+}
+
+/// Off-schedule charge added to a booking after the fact. GST rate captured
+/// at entry-time from the linked ChargeType's current effective GST rate and
+/// immutable after — same discipline as BookingCostLine.
+model ExtraCharge {
+  id                     String   @id @default(uuid()) @db.Uuid
+  companyId              String   @map("company_id") @db.Uuid
+  bookingId              String   @map("booking_id") @db.Uuid
+  chargeTypeId           String?  @map("charge_type_id") @db.Uuid
+  label                  String   @db.VarChar(255)
+  baseAmountPaise        BigInt   @map("base_amount_paise")
+  gstRateId              String?  @map("gst_rate_id") @db.Uuid
+  gstRatePercentSnapshot Decimal  @default(0) @map("gst_rate_percent_snapshot") @db.Decimal(5, 2)
+  cgstPaise              BigInt   @default(0) @map("cgst_paise")
+  sgstPaise              BigInt   @default(0) @map("sgst_paise")
+  igstPaise              BigInt   @default(0) @map("igst_paise")
+  lineTotalPaise         BigInt   @map("line_total_paise")
+  createdById            String?  @map("created_by_id") @db.Uuid
+  createdAt              DateTime @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, bookingId])
+  @@map("extra_charges")
+}
+
+/// APPEND-ONLY. TDS (194-IA) withheld on a receipt. The TDS_RECEIVABLE ledger
+/// debit keeps the withheld amount visible as outstanding until a certificate
+/// is recorded. Certificate receipt is a separate append-only TdsCertificate
+/// row (not a mutable flag). A DB trigger forbids UPDATE/DELETE.
+model TdsDeduction {
+  id                      String   @id @default(uuid()) @db.Uuid
+  companyId               String   @map("company_id") @db.Uuid
+  bookingId               String   @map("booking_id") @db.Uuid
+  receiptId               String?  @map("receipt_id") @db.Uuid
+  sectionSnapshot         String   @map("section_snapshot") @db.VarChar(20)
+  ratePercentSnapshot     Decimal  @map("rate_percent_snapshot") @db.Decimal(5, 2)
+  deductedPaise           BigInt   @map("deducted_paise")
+  receivableLedgerEntryId String?  @map("receivable_ledger_entry_id") @db.Uuid
+  createdById             String?  @map("created_by_id") @db.Uuid
+  createdAt               DateTime @default(now()) @map("created_at")
+
+  company     Company         @relation(fields: [companyId], references: [id])
+  booking     Booking         @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  receipt     Receipt?        @relation(fields: [receiptId], references: [id])
+  certificate TdsCertificate?
+
+  @@index([companyId, bookingId])
+  @@map("tds_deductions")
+}
+
+/// APPEND-ONLY. Recording a TDS certificate posts the TDS_CERT_ADJUSTMENT
+/// credit that zeroes the corresponding TDS receivable. One per deduction.
+/// A DB trigger forbids UPDATE/DELETE.
+model TdsCertificate {
+  id                      String   @id @default(uuid()) @db.Uuid
+  companyId               String   @map("company_id") @db.Uuid
+  tdsDeductionId          String   @unique @map("tds_deduction_id") @db.Uuid
+  certificateNumber       String   @map("certificate_number") @db.VarChar(50)
+  certificateDate         DateTime @map("certificate_date") @db.Date
+  adjustmentLedgerEntryId String?  @map("adjustment_ledger_entry_id") @db.Uuid
+  createdById             String?  @map("created_by_id") @db.Uuid
+  createdAt               DateTime @default(now()) @map("created_at")
+
+  company      Company      @relation(fields: [companyId], references: [id])
+  tdsDeduction TdsDeduction @relation(fields: [tdsDeductionId], references: [id], onDelete: Cascade)
+
+  @@map("tds_certificates")
+}
+
+/// APPEND-ONLY. One row per accrual period per installment, with a periodEnd
+/// cursor for idempotency (re-running the daily job never double-posts). The
+/// posted INTEREST debit is referenced by ledgerEntryId. A DB trigger forbids
+/// UPDATE/DELETE.
+model InterestAccrual {
+  id                  String   @id @default(uuid()) @db.Uuid
+  companyId           String   @map("company_id") @db.Uuid
+  bookingId           String   @map("booking_id") @db.Uuid
+  installmentId       String?  @map("installment_id") @db.Uuid
+  interestRuleId      String?  @map("interest_rule_id") @db.Uuid
+  rateType            String   @map("rate_type") @db.VarChar(20)
+  ratePercentSnapshot Decimal  @map("rate_percent_snapshot") @db.Decimal(5, 2)
+  periodStart         DateTime @map("period_start") @db.Date
+  periodEnd           DateTime @map("period_end") @db.Date
+  principalPaise      BigInt   @map("principal_paise")
+  accruedPaise        BigInt   @map("accrued_paise")
+  ledgerEntryId       String?  @map("ledger_entry_id") @db.Uuid
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, bookingId])
+  @@index([companyId, installmentId, periodEnd])
+  @@map("interest_accruals")
+}
+
+// ─── Phase 4 UI layer: generated documents, dispatch, booking drafts ──
+//
+// These are consumers of the ledger core, not part of it — no DB append-only
+// triggers here (unlike ledger_entries etc.); immutability of generated PDFs
+// and dispatch attempts is enforced at the service layer (no update methods).
+
+enum GeneratedDocumentType {
+  STATEMENT
+  RECEIPT
+  ALLOTMENT_LETTER
+  DEMAND_LETTER
+  REMINDER_LETTER
+  BROKER_STATEMENT
+}
+
+/// A generated PDF artifact. Stored via the Phase 2 UploadService (uuid+ext,
+/// magic-byte validated) and never regenerated on read — the same booking's
+/// statement viewed twice returns the SAME stored bytes. A reprint (e.g. of a
+/// receipt) creates a NEW row with isDuplicate=true and sourceDocumentId
+/// pointing at the original; it does not overwrite or regenerate the original.
+model GeneratedDocument {
+  id               String                @id @default(uuid()) @db.Uuid
+  companyId        String                @map("company_id") @db.Uuid
+  bookingId        String?               @map("booking_id") @db.Uuid
+  applicantId      String?               @map("applicant_id") @db.Uuid
+  // Which receipt this PDF represents, for documentType=RECEIPT (a booking has
+  // many receipts, so bookingId alone can't identify one). Scalar + DB-level
+  // FK, no Prisma relation — same policy as the Phase 4 ledger core.
+  receiptId        String?               @map("receipt_id") @db.Uuid
+  // For documentType=BROKER_STATEMENT (Phase 5 commit 3). Added in a
+  // separate forward-only migration after the Phase 5 schema migration —
+  // GeneratedDocument is unfrozen Phase 4-UI, so a real Prisma relation
+  // (not scalar-only) matches booking/applicant's existing shape here.
+  brokerId         String?               @map("broker_id") @db.Uuid
+  documentType     GeneratedDocumentType @map("document_type")
+  templateId       String?               @map("template_id") @db.Uuid
+  storedName       String                @map("stored_name") @db.VarChar(255)
+  originalName     String                @map("original_name") @db.VarChar(255)
+  mimeType         String                @map("mime_type") @db.VarChar(100)
+  sizeBytes        Int                   @map("size_bytes")
+  isDuplicate      Boolean               @default(false) @map("is_duplicate")
+  sourceDocumentId String?               @map("source_document_id") @db.Uuid
+  createdById      String?               @map("created_by_id") @db.Uuid
+  createdAt        DateTime              @default(now()) @map("created_at")
+
+  company        Company             @relation(fields: [companyId], references: [id])
+  booking        Booking?            @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  applicant      Applicant?          @relation(fields: [applicantId], references: [id], onDelete: Cascade)
+  broker         Broker?             @relation(fields: [brokerId], references: [id], onDelete: Cascade)
+  sourceDocument GeneratedDocument?  @relation("documentReprint", fields: [sourceDocumentId], references: [id])
+  reprints       GeneratedDocument[] @relation("documentReprint")
+  dispatches     DocumentDispatch[]
+
+  @@index([companyId, bookingId])
+  @@index([companyId, applicantId])
+  @@index([companyId, brokerId])
+  @@map("generated_documents")
+}
+
+enum DispatchChannel {
+  EMAIL
+  SMS
+}
+
+enum DispatchStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+/// One row per SEND ATTEMPT, immutable once created (service layer never
+/// updates a row after creation except the status transition performed by the
+/// dispatch processor). A failed send is retried by creating a NEW row with
+/// attemptOfDispatchId pointing at the original — never by mutating the
+/// failed row — preserving a full attempt history per document.
+model DocumentDispatch {
+  id                  String          @id @default(uuid()) @db.Uuid
+  companyId           String          @map("company_id") @db.Uuid
+  generatedDocumentId String?         @map("generated_document_id") @db.Uuid
+  bookingId           String?         @map("booking_id") @db.Uuid
+  applicantId         String?         @map("applicant_id") @db.Uuid
+  recipientAddress    String          @map("recipient_address") @db.VarChar(255)
+  channel             DispatchChannel
+  templateSnapshot    String          @map("template_snapshot") @db.Text
+  status              DispatchStatus  @default(QUEUED)
+  providerMessageId   String?         @map("provider_message_id") @db.VarChar(255)
+  errorMessage        String?         @map("error_message") @db.Text
+  attemptOfDispatchId String?         @map("attempt_of_dispatch_id") @db.Uuid
+  createdById         String?         @map("created_by_id") @db.Uuid
+  createdAt           DateTime        @default(now()) @map("created_at")
+  updatedAt           DateTime        @updatedAt @map("updated_at")
+
+  company           Company            @relation(fields: [companyId], references: [id])
+  generatedDocument GeneratedDocument? @relation(fields: [generatedDocumentId], references: [id])
+  booking           Booking?           @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  applicant         Applicant?         @relation(fields: [applicantId], references: [id], onDelete: Cascade)
+  attemptOf         DocumentDispatch?  @relation("dispatchRetry", fields: [attemptOfDispatchId], references: [id])
+  retries           DocumentDispatch[] @relation("dispatchRetry")
+
+  @@index([companyId, bookingId])
+  @@index([companyId, applicantId])
+  @@map("document_dispatches")
+}
+
+/// Persisted wizard state so a partially-filled booking form can be resumed
+/// (e.g. the next day) rather than lost. Freeform JSON keyed by wizard step;
+/// never itself posts to the ledger — only BookingService.createBooking does.
+model BookingDraft {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  createdById String   @map("created_by_id") @db.Uuid
+  label       String?  @db.VarChar(255)
+  draftData   Json     @map("draft_data")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@index([companyId, createdById])
+  @@map("booking_drafts")
+}
+
+// ─── Phase 5: brokers and commissions ──────────────────────────
+
+model Broker {
+  id            String    @id @default(uuid()) @db.Uuid
+  companyId     String    @map("company_id") @db.Uuid
+  name          String    @db.VarChar(255)
+  phone         String    @db.VarChar(20)
+  email         String?   @db.VarChar(255)
+  reraAgentNo   String?   @map("rera_agent_no") @db.VarChar(50)
+  // PAN encrypted at rest via the new PanEncryptionService (AES-256-GCM,
+  // PAN_ENCRYPTION_KEY) — same shape as Applicant's dormant PAN columns
+  // (Phase 4), but Applicant's are still unused; see docs/todo.md.
+  panCiphertext String?   @map("pan_ciphertext") @db.Text
+  panMasked     String?   @map("pan_masked") @db.VarChar(15)
+  panKeyVersion Int       @default(1) @map("pan_key_version") @db.SmallInt
+  isActive      Boolean   @default(true) @map("is_active")
+  // Non-null only while inactive. Consumed by NocService's auto-approval
+  // path (Phase 5 §6) — an inactive broker's cancellations don't wait on
+  // a human NOC.
+  deactivatedAt DateTime? @map("deactivated_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  company            Company                   @relation(fields: [companyId], references: [id])
+  bankDetails        BrokerBankDetail[]
+  commissionRules    BrokerCommissionRule[]
+  bookingCommissions BrokerBookingCommission[]
+  ledgerEntries      CommissionLedgerEntry[]
+  payments           CommissionPayment[]
+  generatedDocuments GeneratedDocument[]
+
+  @@unique([companyId, phone])
+  @@map("brokers")
+}
+
+model BrokerBankDetail {
+  id            String   @id @default(uuid()) @db.Uuid
+  companyId     String   @map("company_id") @db.Uuid
+  brokerId      String   @map("broker_id") @db.Uuid
+  accountHolder String   @map("account_holder") @db.VarChar(255)
+  accountNumber String   @map("account_number") @db.VarChar(30)
+  ifsc          String   @db.VarChar(11)
+  bankName      String   @map("bank_name") @db.VarChar(255)
+  isPrimary     Boolean  @default(true) @map("is_primary")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  broker  Broker  @relation(fields: [brokerId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, brokerId])
+  @@map("broker_bank_details")
+}
+
+/// One rule per (company, broker, optional project override — null =
+/// company-wide default for that broker). commissionType discriminates
+/// which of the amount fields apply, same pattern as
+/// CancellationRule.deductionType (plain string, not a Postgres enum,
+/// since this is admin-configured rule shape, not a fixed ledger-write
+/// set). Deliberately has NO effective-dating (unlike GstRate/TdsRule) —
+/// edits apply immediately to future accruals only, because
+/// BrokerBookingCommission (below) snapshots the computed total at first
+/// accrual and never re-reads the rule after that; effective-dating would
+/// solve a problem the snapshot already solves. Rules/slabs are edited in
+/// place, mirroring PaymentPlanTemplate/PaymentPlanMilestone.
+model BrokerCommissionRule {
+  id             String   @id @default(uuid()) @db.Uuid
+  companyId      String   @map("company_id") @db.Uuid
+  brokerId       String   @map("broker_id") @db.Uuid
+  projectId      String?  @map("project_id") @db.Uuid
+  commissionType String   @map("commission_type") @db.VarChar(20) // FLAT_PERCENT | FLAT_AMOUNT | SLAB
+  flatPercent    Decimal? @map("flat_percent") @db.Decimal(5, 2)
+  flatPaise      BigInt?  @map("flat_paise")
+  // Collection-percent breakpoints for ON_COLLECTION_MILESTONE accrual
+  // mode, e.g. [25, 50, 100]. Validated by a zod schema at save time
+  // (monotonic ascending integers in (0, 100], no duplicates) — see
+  // packages/shared/src/commission.ts.
+  milestonesJson Json?    @map("milestones_json")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  company Company                @relation(fields: [companyId], references: [id])
+  broker  Broker                 @relation(fields: [brokerId], references: [id], onDelete: Cascade)
+  slabs   BrokerCommissionSlab[]
+
+  @@index([companyId, brokerId, projectId])
+  @@map("broker_commission_rules")
+}
+
+/// Half-open bracket [fromPaise, toPaise) — fromPaise inclusive, toPaise
+/// exclusive, so a value landing exactly on a boundary always matches the
+/// HIGHER bracket. toPaise = null means unbounded top (must be exactly
+/// one such slab per rule, the one with the highest seq). Matched, not
+/// marginal: the whole basis amount is charged at ONE matched slab's
+/// rate, not split across brackets like income tax.
+model BrokerCommissionSlab {
+  id          String  @id @default(uuid()) @db.Uuid
+  companyId   String  @map("company_id") @db.Uuid
+  ruleId      String  @map("rule_id") @db.Uuid
+  seq         Int
+  fromPaise   BigInt  @map("from_paise")
+  toPaise     BigInt? @map("to_paise")
+  ratePercent Decimal @map("rate_percent") @db.Decimal(5, 2)
+
+  company Company              @relation(fields: [companyId], references: [id])
+  rule    BrokerCommissionRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+
+  @@unique([ruleId, seq])
+  @@map("broker_commission_slabs")
+}
+
+/// The commission basis for one booking, computed ONCE (against
+/// agreedPricePaise and the applicable flat/slab rule) at the first
+/// accrual call and never re-evaluated. Every subsequent
+/// ON_COLLECTION_MILESTONE accrual for this booking partitions
+/// totalCommissionPaise (via the shared `allocate` largest-remainder
+/// helper) rather than recomputing against a possibly-since-edited rule —
+/// this is what actually protects in-flight bookings from a later rule
+/// edit (see BrokerCommissionRule's doc comment).
+model BrokerBookingCommission {
+  id                   String   @id @default(uuid()) @db.Uuid
+  companyId            String   @map("company_id") @db.Uuid
+  bookingId            String   @unique @map("booking_id") @db.Uuid
+  brokerId             String   @map("broker_id") @db.Uuid
+  ruleId               String   @map("rule_id") @db.Uuid // provenance only — never re-read for math
+  totalCommissionPaise BigInt   @map("total_commission_paise")
+  computedAt           DateTime @default(now()) @map("computed_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  broker  Broker  @relation(fields: [brokerId], references: [id])
+
+  @@map("broker_booking_commissions")
+}
+
+enum CommissionEntryType {
+  ACCRUAL
+  TDS_WITHHELD
+  PAYMENT
+  CLAWBACK_REVERSAL
+  CLAWBACK_RECOVERY
+  CLAWBACK_WRITEOFF
+}
+
+/// Broker's own append-only sub-ledger — structurally identical to the
+/// booking LedgerEntry (same forbid_financial_mutation trigger, same
+/// app.allow_financial_mutation escape hatch) but keyed by brokerId.
+/// broker.outstanding = SUM(signedAmountPaise): positive = company owes
+/// the broker, negative = broker owes the company back (post-clawback).
+/// bookingId is scalar-only (no Prisma relation), same "relation policy"
+/// as the Phase 4 ledger core — it points at the frozen Booking table.
+model CommissionLedgerEntry {
+  id                String              @id @default(uuid()) @db.Uuid
+  companyId         String              @map("company_id") @db.Uuid
+  brokerId          String              @map("broker_id") @db.Uuid
+  bookingId         String              @map("booking_id") @db.Uuid
+  entryType         CommissionEntryType @map("entry_type")
+  signedAmountPaise BigInt              @map("signed_amount_paise")
+  // Which milestone this accrual corresponds to (ON_COLLECTION_MILESTONE
+  // mode only — null under ON_BOOKING mode or for non-ACCRUAL entries).
+  // The idempotency check for milestone accrual is
+  // WHERE bookingId=? AND milestonePercent=?, run inside the same
+  // withTenantTx as the insert.
+  milestonePercent  Int?                @map("milestone_percent")
+  reversalOfEntryId String?             @map("reversal_of_entry_id") @db.Uuid
+  reason            String?             @db.VarChar(500)
+  effectiveDate     DateTime            @map("effective_date") @db.Date
+  createdById       String?             @map("created_by_id") @db.Uuid
+  createdAt         DateTime            @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  broker  Broker  @relation(fields: [brokerId], references: [id])
+
+  @@index([companyId, brokerId])
+  @@index([companyId, bookingId])
+  @@map("commission_ledger_entries")
+}
+
+enum CommissionPaymentStatus {
+  REQUESTED
+  APPROVED
+  PAID
+  REJECTED
+}
+
+/// REQUESTED → APPROVED → PAID | REJECTED, mirroring RefundStatus's shape
+/// exactly. Ledger entries (PAYMENT, TDS_WITHHELD) post ONLY at pay() —
+/// deliberately unlike RefundService (which posts at approve()), because
+/// a refund's obligation is newly-recognized at approval while a broker's
+/// commission was already accrued earlier; request/approve here are pure
+/// dispute/authorization sign-off with no ledger effect. See
+/// CommissionPaymentService.pay() for the full TDS-withholding-timing
+/// rationale (194-H vs 194-IA asymmetry) and CLAUDE.md's Decisions log.
+model CommissionPayment {
+  id               String                  @id @default(uuid()) @db.Uuid
+  companyId        String                  @map("company_id") @db.Uuid
+  brokerId         String                  @map("broker_id") @db.Uuid
+  amountPaise      BigInt                  @map("amount_paise") // gross, pre-TDS
+  status           CommissionPaymentStatus @default(REQUESTED)
+  mode             ReceiptMode?
+  bankId           String?                 @map("bank_id") @db.Uuid
+  instrumentNumber String?                 @map("instrument_number") @db.VarChar(50)
+  approvedById     String?                 @map("approved_by_id") @db.Uuid
+  approvedAt       DateTime?               @map("approved_at")
+  paidAt           DateTime?               @map("paid_at")
+  createdById      String?                 @map("created_by_id") @db.Uuid
+  createdAt        DateTime                @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  broker  Broker  @relation(fields: [brokerId], references: [id])
+
+  @@index([companyId, brokerId])
+  @@map("commission_payments")
+}
+
+enum NocStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+}
+
+/// Broker no-objection-certificate for a cancellation. Mirrors
+/// RefundStatus's shape (schema.prisma, Refund model). bookingId is
+/// scalar-only (no Prisma relation — points at the frozen Booking table,
+/// same relation policy as CommissionLedgerEntry.bookingId).
+/// reason = "broker_inactive_auto_approved" (approvedById null) marks the
+/// auto-approval path for an inactive broker's sourced bookings.
+model BrokerNoc {
+  id            String    @id @default(uuid()) @db.Uuid
+  companyId     String    @map("company_id") @db.Uuid
+  bookingId     String    @map("booking_id") @db.Uuid
+  brokerId      String    @map("broker_id") @db.Uuid
+  status        NocStatus @default(REQUESTED)
+  reason        String?   @db.VarChar(500)
+  requestedById String?   @map("requested_by_id") @db.Uuid
+  approvedById  String?   @map("approved_by_id") @db.Uuid
+  approvedAt    DateTime? @map("approved_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@index([companyId, bookingId])
+  @@map("broker_nocs")
+}
+
+// ─── Phase 6: customer portal and broker portal ────────────────
+// applicantId/brokerId/createdById/reviewedById/authorId etc. below are
+// scalar-only @db.Uuid FKs with DB-level constraints, no Prisma relation
+// — Relation policy (Phase 4 decisions): references pointing at
+// User/Applicant/Broker/Booking/masters stay scalar so those tables
+// don't accumulate a back-relation per consumer.
+
+/// Hashed, single-use portal invite tokens. Re-inviting creates a NEW
+/// row (never mutates an old one) so both a staff resend and an
+/// attempt-cap invalidation leave a clean trail. wrongAttempts +
+/// invalidatedReason implement the hard cap: updated via one atomic
+/// SQL UPDATE (service layer), never read-then-write.
+model PortalInvite {
+  id                String    @id @default(uuid()) @db.Uuid
+  companyId         String    @map("company_id") @db.Uuid
+  applicantId       String?   @map("applicant_id") @db.Uuid
+  brokerId          String?   @map("broker_id") @db.Uuid
+  channel           String    @db.VarChar(10) // EMAIL | SMS
+  tokenHash         String    @map("token_hash") @db.VarChar(64)
+  wrongAttempts     Int       @default(0) @map("wrong_attempts")
+  expiresAt         DateTime  @map("expires_at")
+  consumedAt        DateTime? @map("consumed_at")
+  invalidatedReason String?   @map("invalidated_reason") @db.VarChar(50)
+  createdById       String?   @map("created_by_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@index([tokenHash])
+  @@map("portal_invites")
+}
+
+/// Portal password reset — same hashed/single-use/expiring shape as
+/// PortalInvite. Two creators: PortalPasswordResetProcessor for a
+/// self-service request (async, off the request path; createdById NULL),
+/// and PortalAuthService.issueAdminPasswordReset when an admin issues a
+/// link (createdById = that admin). Scalar FK, no Prisma relation.
+model PortalPasswordReset {
+  id          String    @id @default(uuid()) @db.Uuid
+  companyId   String    @map("company_id") @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  tokenHash   String    @map("token_hash") @db.VarChar(64)
+  expiresAt   DateTime  @map("expires_at")
+  consumedAt  DateTime? @map("consumed_at")
+  createdById String?   @map("created_by_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@index([tokenHash])
+  @@map("portal_password_resets")
+}
+
+/// Customer profile-edit change requests. NOTHING ever writes to
+/// Applicant directly from the portal. fieldChanges snapshots the
+/// `from` value at submission time ({ fieldName: { from, to } }, JSON);
+/// approval re-validates every field's CURRENT value against that
+/// snapshot before applying anything (TOCTOU safety) — see
+/// ApplicantChangeRequestService.approve.
+model ApplicantChangeRequest {
+  id            String    @id @default(uuid()) @db.Uuid
+  companyId     String    @map("company_id") @db.Uuid
+  applicantId   String    @map("applicant_id") @db.Uuid
+  requestedById String    @map("requested_by_id") @db.Uuid
+  fieldChanges  Json      @map("field_changes")
+  status        String    @default("PENDING") @db.VarChar(20)
+  reviewedById  String?   @map("reviewed_by_id") @db.Uuid
+  reviewedAt    DateTime? @map("reviewed_at")
+  reviewNote    String?   @map("review_note") @db.VarChar(500)
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@index([companyId, applicantId, status])
+  @@map("applicant_change_requests")
+}
+
+/// 18th master (factory pattern, Phase 1) — support ticket categories.
+model TicketCategory {
+  id        String  @id @default(uuid()) @db.Uuid
+  companyId String  @map("company_id") @db.Uuid
+  name      String  @db.VarChar(100)
+  sortOrder Int     @default(0) @map("sort_order")
+  isActive  Boolean @default(true) @map("is_active")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@map("ticket_categories")
+}
+
+model Ticket {
+  id          String    @id @default(uuid()) @db.Uuid
+  companyId   String    @map("company_id") @db.Uuid
+  raisedById  String    @map("raised_by_id") @db.Uuid
+  applicantId String?   @map("applicant_id") @db.Uuid
+  brokerId    String?   @map("broker_id") @db.Uuid
+  categoryId  String    @map("category_id") @db.Uuid
+  subject     String    @db.VarChar(255)
+  status      String    @default("OPEN") @db.VarChar(20)
+  slaByAt     DateTime? @map("sla_by_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  closedAt    DateTime? @map("closed_at")
+
+  company  Company         @relation(fields: [companyId], references: [id])
+  messages TicketMessage[]
+
+  @@index([companyId, applicantId])
+  @@index([companyId, brokerId])
+  @@map("tickets")
+}
+
+/// Thread messages. Append-only by SERVICE discipline (never
+/// UPDATE/DELETE a message), not a DB trigger — CLAUDE.md's "ledger,
+/// not mutation" principle is scoped to FINANCIAL records; a support
+/// thread isn't one.
+model TicketMessage {
+  id            String   @id @default(uuid()) @db.Uuid
+  companyId     String   @map("company_id") @db.Uuid
+  ticketId      String   @map("ticket_id") @db.Uuid
+  authorId      String   @map("author_id") @db.Uuid
+  authorIsStaff Boolean  @map("author_is_staff")
+  body          String   @db.Text
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  ticket  Ticket  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@map("ticket_messages")
+}
+
+/// Monthly construction-progress gallery — PROJECT-scoped (developers
+/// publish progress project/tower-wide; every buyer in that project
+/// sees the same update).
+model ConstructionUpdate {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  projectId   String   @map("project_id") @db.Uuid
+  title       String   @db.VarChar(255)
+  description String?  @db.Text
+  publishedAt DateTime @map("published_at")
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  company Company                   @relation(fields: [companyId], references: [id])
+  project Project                   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  media   ConstructionUpdateMedia[]
+
+  @@index([companyId, projectId])
+  @@map("construction_updates")
+}
+
+model ConstructionUpdateMedia {
+  id                   String   @id @default(uuid()) @db.Uuid
+  companyId            String   @map("company_id") @db.Uuid
+  constructionUpdateId String   @map("construction_update_id") @db.Uuid
+  storedName           String   @map("stored_name") @db.VarChar(255)
+  originalName         String   @map("original_name") @db.VarChar(255)
+  mimeType             String   @map("mime_type") @db.VarChar(100)
+  sizeBytes            Int      @map("size_bytes")
+  sortOrder            Int      @default(0) @map("sort_order")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  company Company            @relation(fields: [companyId], references: [id])
+  update  ConstructionUpdate @relation(fields: [constructionUpdateId], references: [id], onDelete: Cascade)
+
+  @@map("construction_update_media")
+}
+
+/// v0.2.2: layout plan / brochure / photo uploads for a project.
+/// UploadService has supported these categories since Phase 2; this is
+/// the first table that actually stores rows for them.
+/// projectId DOES carry a real Prisma relation, unlike the Phase 4
+/// scalar-FK-only pattern (chargeTypeId/createdById/etc. on
+/// high-fan-out transactional tables) — Project isn't a shared master
+/// referenced by dozens of tables the way User/GstRate/ChargeType are,
+/// so the "avoid relation bloat" rationale doesn't apply here. This is
+/// deliberate, not incidental: a scalar-only projectId with a DB-level
+/// FK but no Prisma relation is invisible to `prisma migrate dev`'s
+/// schema diff (it only derives expected FKs from declared relations),
+/// so an unrelated future migration silently proposes DROPping it as
+/// "drift" — which is exactly what happened to
+/// ConstructionUpdate.projectId's FK (see its own `project` relation
+/// field, added for the same reason) in the 2026-08-01
+/// `add_password_reset` migration, and to this table's own FK in this
+/// session before being caught. See ConstructionUpdate.project's field
+/// comment.
+model ProjectMedia {
+  id           String   @id @default(uuid()) @db.Uuid
+  companyId    String   @map("company_id") @db.Uuid
+  projectId    String   @map("project_id") @db.Uuid
+  category     String   @db.VarChar(30)
+  storedName   String   @map("stored_name") @db.VarChar(255)
+  originalName String   @map("original_name") @db.VarChar(255)
+  mimeType     String   @map("mime_type") @db.VarChar(100)
+  sizeBytes    Int      @map("size_bytes")
+  sortOrder    Int      @default(0) @map("sort_order")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, projectId])
+  @@map("project_media")
+}
+
+/// Phase 7: per-company installation state for a plugin. The plugin
+/// DEFINITION (manifest, hooks) is code — plugins/* packages, loaded into
+/// an in-memory registry at boot (PluginRegistryService) — this table
+/// only tracks whether a company has installed/enabled one, and its
+/// encrypted config. pluginId is NOT a foreign key: the registry it
+/// refers to is code, not a database table (see CLAUDE.md Phase 7
+/// decisions for why there is no Plugin catalog table).
+model PluginInstallation {
+  id               String   @id @default(uuid()) @db.Uuid
+  companyId        String   @map("company_id") @db.Uuid
+  pluginId         String   @map("plugin_id") @db.VarChar(100)
+  isEnabled        Boolean  @default(false) @map("is_enabled")
+  /// AES-256-GCM ciphertext of the whole config object (PluginSecretEncryptionService).
+  /// NEVER the plaintext — see CLAUDE.md Phase 7 decisions §6/addendum A1.
+  configCiphertext String?  @map("config_ciphertext") @db.Text
+  secretKeyVersion Int?     @map("secret_key_version")
+  installedById    String?  @map("installed_by_id") @db.Uuid
+  installedAt      DateTime @default(now()) @map("installed_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, pluginId])
+  @@map("plugin_installations")
+}
+
+// ─── Phase 7 commit 2: webhooks + inbound leads ───────────────
+
+model WebhookEndpoint {
+  id                  String    @id @default(uuid()) @db.Uuid
+  companyId           String    @map("company_id") @db.Uuid
+  name                String    @db.VarChar(255)
+  url                 String    @db.VarChar(500)
+  /// AES-256-GCM ciphertext of the HMAC signing secret (PluginSecretEncryptionService — reused, not a new key domain).
+  secretCiphertext    String    @map("secret_ciphertext") @db.Text
+  secretKeyVersion    Int       @map("secret_key_version")
+  eventTypes          String[]  @map("event_types")
+  isActive            Boolean   @default(true) @map("is_active")
+  /// Atomically incremented by the delivery processor (addendum A3) — never read-then-write from application code.
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  disabledAt          DateTime? @map("disabled_at")
+  disabledReason      String?   @map("disabled_reason") @db.VarChar(255)
+  createdById         String?   @map("created_by_id") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  company    Company           @relation(fields: [companyId], references: [id])
+  deliveries WebhookDelivery[]
+
+  @@index([companyId])
+  @@map("webhook_endpoints")
+}
+
+/// The logical delivery of one event to one endpoint — status mutates as
+/// attempts progress (a delivery-tracking row, not a financial ledger).
+/// The per-attempt history itself is the append-only part (WebhookDeliveryAttempt).
+model WebhookDelivery {
+  id                String    @id @default(uuid()) @db.Uuid
+  companyId         String    @map("company_id") @db.Uuid
+  webhookEndpointId String    @map("webhook_endpoint_id") @db.Uuid
+  eventType         String    @map("event_type") @db.VarChar(100)
+  /// Capped at 256KB at write time (addendum A4) — an amplification-path guard, not enforced by the column type.
+  payload           Json
+  status            String    @default("PENDING") @db.VarChar(20) // PENDING | SUCCESS | EXHAUSTED
+  attemptCount      Int       @default(0) @map("attempt_count")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  completedAt       DateTime? @map("completed_at")
+
+  company  Company                  @relation(fields: [companyId], references: [id])
+  endpoint WebhookEndpoint          @relation(fields: [webhookEndpointId], references: [id])
+  attempts WebhookDeliveryAttempt[]
+
+  @@index([companyId, webhookEndpointId])
+  @@index([companyId, status])
+  @@map("webhook_deliveries")
+}
+
+/// One row per actual HTTP attempt — append-only audit trail, never updated.
+model WebhookDeliveryAttempt {
+  id                String   @id @default(uuid()) @db.Uuid
+  companyId         String   @map("company_id") @db.Uuid
+  webhookDeliveryId String   @map("webhook_delivery_id") @db.Uuid
+  attemptNumber     Int      @map("attempt_number")
+  responseStatus    Int?     @map("response_status")
+  responseSnippet   String?  @map("response_snippet") @db.VarChar(1000)
+  errorMessage      String?  @map("error_message") @db.VarChar(500)
+  latencyMs         Int?     @map("latency_ms")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  company  Company         @relation(fields: [companyId], references: [id])
+  delivery WebhookDelivery @relation(fields: [webhookDeliveryId], references: [id])
+
+  @@index([companyId, webhookDeliveryId])
+  @@map("webhook_delivery_attempts")
+}
+
+model LeadSourceApiKey {
+  id                 String    @id @default(uuid()) @db.Uuid
+  companyId          String    @map("company_id") @db.Uuid
+  name               String    @db.VarChar(255)
+  keyPrefix          String    @map("key_prefix") @db.VarChar(12)
+  /// SHA-256 of the full key — same discipline as RefreshToken.tokenHash. Never the raw key.
+  keyHash            String    @map("key_hash") @db.VarChar(64)
+  scopes             String[]
+  /// Dot-path field mapping against the raw inbound JSON body — see CLAUDE.md Phase 7 decisions §5.
+  fieldMapping       Json      @map("field_mapping")
+  rateLimitPerMinute Int       @default(60) @map("rate_limit_per_minute")
+  isActive           Boolean   @default(true) @map("is_active")
+  lastUsedAt         DateTime? @map("last_used_at")
+  createdById        String?   @map("created_by_id") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@index([keyHash])
+  @@index([companyId])
+  @@map("lead_source_api_keys")
+}

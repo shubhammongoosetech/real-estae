@@ -1,0 +1,1372 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    # Nightly full-strength property-test run (see integration-tests job).
+    - cron: "0 3 * * *"
+  # Manual trigger, treated identically to `schedule` throughout this file
+  # (see integration-tests' PROPERTY_NUM_RUNS/timeout-minutes) — the only
+  # way to actually exercise and verify the nightly-strength path on demand
+  # rather than waiting for the next 03:00 UTC firing.
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PNPM_VERSION: "9.15.0"
+  NODE_VERSION: "20"
+
+jobs:
+  lint-typecheck-build:
+    name: Lint, typecheck, unit tests, build
+    runs-on: ubuntu-latest
+    # No job here had an upper time bound, so GitHub's 6-hour default
+    # applied: a hung step burned runner time for hours and never
+    # self-reported. Found when a migration blocked on a database lock and
+    # native-upgrade sat in_progress for an hour against a ~3 minute norm.
+    # 30 is far above every job's real duration (longest observed ~8 min)
+    # and far below the point where a hang stops being obvious.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Bitten twice by the same bug: deploy/native/*.sh (Phase 8) and
+      # scripts/test-setup.sh (this session) were both committed as mode
+      # 644 from a Windows checkout, invisible locally (core.filemode is
+      # false there), and only failed with exit 126 the moment a real
+      # Linux runner tried `./the-script.sh`. Checked before any
+      # dependency install so a broken mode fails in seconds, not after
+      # a multi-minute pnpm install. deploy/native/lib.sh is the one
+      # deliberate exception - it's only ever `source`d (see its own
+      # header comment), never invoked directly, so it needs no execute
+      # bit and stays 644.
+      - name: Verify every tracked .sh script is executable
+        run: |
+          fail=0
+          for f in $(git ls-files '*.sh'); do
+            mode=$(git ls-files -s "$f" | cut -d' ' -f1)
+            if [ "$mode" = "100755" ]; then
+              continue
+            fi
+            if [ "$f" = "deploy/native/lib.sh" ]; then
+              continue
+            fi
+            echo "::error file=$f::$f is tracked as mode $mode, not 100755 - a script invoked directly (./$f) fails with 'Permission denied' on a real Linux runner even though it can look executable on a Windows checkout. Fix: git update-index --chmod=+x $f"
+            fail=1
+          done
+          exit $fail
+
+      # The upgrade script's fetch step, against throwaway git repos, in
+      # seconds and before any install. The second command runs the SAME test
+      # against the old `git fetch --tags && git checkout` line and must fail,
+      # which proves the test can detect the bug it guards (a diverged local
+      # tag stopped upgrades silently on clones made before the history
+      # rewrite).
+      - name: Test the upgrade script's ref checkout (diverged tag)
+        run: |
+          bash deploy/native/test-checkout-ref.sh
+          if CHECKOUT_REF_IMPL=old bash deploy/native/test-checkout-ref.sh >/dev/null 2>&1; then
+            echo "::error::test-checkout-ref.sh passed against the OLD fetch line, so it can no longer detect the bug it guards"
+            exit 1
+          fi
+
+      # v0.8.4 Part N: the upgrade guard (refuses an older version, or a
+      # database with migrations the checkout lacks), against throwaway folders.
+      - name: Test the upgrade script's downgrade guard
+        run: bash deploy/native/test-upgrade-guard.sh
+
+      # How the upgrade-from-previous-release job picks the release to start
+      # from: the newest tag with a LOWER version, not merely another commit.
+      - name: Test the previous-release selection
+        run: |
+          bash deploy/native/test-previous-release.sh
+          if PREVIOUS_RELEASE_IMPL=old bash deploy/native/test-previous-release.sh >/dev/null 2>&1; then
+            echo "::error::test-previous-release.sh passed against the OLD selection, so it can no longer detect the bug it guards"
+            exit 1
+          fi
+          if MIGRATION_SOURCE_IMPL=previous bash deploy/native/test-previous-release.sh >/dev/null 2>&1; then
+            echo "::error::test-previous-release.sh passed when migration variants start from the previous release, so it can no longer detect the v0.8.5 failure it guards"
+            exit 1
+          fi
+
+      # The upgrade job's five variants (clean, and an orphan and a lock
+      # timeout for each migration worth its own failure test) stay in place.
+      - name: Test the upgrade-variant matrix
+        run: node scripts/ci/test-upgrade-matrix.mjs
+
+      # How build_release runs `pnpm deploy`: its exit status decides, the
+      # deployed prisma and tsx launchers must exist, be executable and run,
+      # and only then is pnpm's transient .bin/prisma warning hidden.
+      - name: Test the deploy launcher checks
+        run: |
+          bash deploy/native/test-deploy-launchers.sh
+          for impl in old novalidate; do
+            if DEPLOY_LAUNCHERS_IMPL=$impl bash deploy/native/test-deploy-launchers.sh >/dev/null 2>&1; then
+              echo "::error::test-deploy-launchers.sh passed with DEPLOY_LAUNCHERS_IMPL=${impl}, so it can no longer detect what it guards"
+              exit 1
+            fi
+          done
+
+      # Backup bundles are root-only (dirs 700, files 600) and restore still
+      # loads the private dump (streamed on stdin, never opened by postgres).
+      - name: Test the backup permissions and restore compatibility
+        run: |
+          bash deploy/native/test-backup-permissions.sh
+          for impl in old old-restore; do
+            if BACKUP_PERMS_IMPL=$impl bash deploy/native/test-backup-permissions.sh >/dev/null 2>&1; then
+              echo "::error::test-backup-permissions.sh passed with BACKUP_PERMS_IMPL=${impl}, so it can no longer detect what it guards"
+              exit 1
+            fi
+          done
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma client
+        run: pnpm --filter @openestate/db generate
+
+      - name: Lint
+        run: pnpm lint
+
+      # v0.8.4 Part B: a new migration may not drop or disable a constraint,
+      # trigger, policy or function unless the line is marked
+      # "-- ALLOW-DROP: <reason>" and listed in packages/db/approved-removals.json.
+      # `prisma migrate dev` silently generated the drops that removed 71
+      # foreign keys in 2026-08; this stops that at review time. The other
+      # half, the constraint manifest, runs with the integration tests.
+      - name: Migration drop lint
+        run: node scripts/lint-migration-drops.mjs
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Unit tests (no DB)
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+      - name: pnpm audit
+        run: pnpm audit --audit-level=high
+        continue-on-error: true
+
+  integration-tests:
+    name: Integration tests (Postgres + Redis)
+    runs-on: ubuntu-latest
+    # No job here had an upper time bound, so GitHub's 6-hour default
+    # applied: a hung step burned runner time for hours and never
+    # self-reported. Found when a migration blocked on a database lock and
+    # native-upgrade sat in_progress for an hour against a ~3 minute norm.
+    # 30 is far above every job's real duration on push/PR (longest observed
+    # ~8 min) and far below the point where a hang stops being obvious. The
+    # nightly schedule run gets more: it runs the ledger property test at
+    # full strength (2000 iterations, see PROPERTY_NUM_RUNS below), which
+    # alone was observed taking 28+ minutes and hitting this ceiling before
+    # even completing — three consecutive nightly runs cancelled this way,
+    # unnoticed because nothing blocks on a scheduled run. Paired with the
+    # "Fail if any test was skipped" fix below (which used to silently
+    # re-run the entire 2000-iteration property test a SECOND time, back
+    # to back — the actual bigger driver of the overrun). 90 is real
+    # headroom on top of that fix, verified by an actual green
+    # workflow_dispatch run at this exact PROPERTY_NUM_RUNS=2000 path — see
+    # CLAUDE.md's reporting-suite entry / docs/todo.md for the run that
+    # proved it and its real duration, not assumed from this comment alone.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 90 || 30 }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: openestate_super
+          POSTGRES_PASSWORD: test_super_pass
+          POSTGRES_DB: openestate_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U openestate_super -d openestate_test"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma client
+        run: pnpm --filter @openestate/db generate
+
+      # Two independent things in this job need compiled output that
+      # `pnpm install` alone doesn't produce:
+      #   1. packages/db/prisma/seed.ts imports from @openestate/shared,
+      #      resolved via plain Node `require()` (tsx runs it, not Vite) —
+      #      the same gap the NestJS production runtime has, needing
+      #      packages/shared built first (Phase 1 decisions: "Vite builds
+      #      don't require pnpm --filter @openestate/shared build first,
+      #      but NestJS production runtime does"). The "Run seed" step
+      #      below invokes pnpm --filter directly, bypassing turbo's
+      #      dependsOn: ["^build"] graph.
+      #   2. Several e2e test files (e2e-portal, e2e-portal-throttle,
+      #      e2e-broker-portal, e2e-webhooks-leads, e2e-plugins) deliberately
+      #      boot from apps/api's COMPILED dist/app.module, not TS source
+      #      (Phase 6 decisions: esbuild's transform doesn't emit correct
+      #      design:paramtypes decorator metadata for NestJS DI). turbo's
+      #      `test` task only depends on `^build` (upstream packages), never
+      #      the same package's own `build` — so `pnpm test` alone never
+      #      builds apps/api itself. The OTHER job in this workflow
+      #      ("Lint, typecheck, unit tests, build") does run `pnpm build`,
+      #      but GitHub Actions jobs are separate runners with no shared
+      #      filesystem, so that build is invisible here.
+      # A full `pnpm build` (not just @openestate/shared) covers both,
+      # building every workspace package in dependency order via turbo.
+      - name: Build workspace
+        run: pnpm build
+
+      # Delegates role creation, migrate, and seed to the exact same script
+      # a contributor runs locally (scripts/test-setup.sh) instead of a
+      # second, hand-maintained copy of the same SQL — the two had already
+      # drifted once (this job never regenerated the Prisma client or built
+      # packages/shared the way the script now does) before CI started
+      # actually exercising the contributor path. TEST_PG_ADMIN_USER points
+      # it at the service container's own superuser (POSTGRES_USER above)
+      # instead of the local-install default 'postgres'; PGPASSWORD forces
+      # the script's TCP mode (there's no shared OS user to `sudo -u
+      # postgres` as inside a container) — the password matches
+      # POSTGRES_PASSWORD above by the same hardcoded-test-credential
+      # convention setup-database.sh's own header documents. The
+      # 'openestate' shared-cluster guard never fires here: a fresh service
+      # container only ever has openestate_test plus Postgres's own
+      # always-present template/postgres databases.
+      #
+      # .test-env's values are appended to $GITHUB_ENV so every later step
+      # inherits DATABASE_URL_TEST/DATABASE_URL_TEST_SYSTEM/REDIS_TEST_URL,
+      # plus DATABASE_URL_TEST_SUPER (the superuser login test teardown
+      # needs for the append-only escape hatch since v0.8.4), from the
+      # script's own output — the two steps below no longer carry
+      # a second hardcoded copy that could quietly drift from what the
+      # script actually provisions.
+      - name: Provision test database (scripts/test-setup.sh)
+        env:
+          TEST_PG_HOST: localhost
+          TEST_PG_ADMIN_USER: openestate_super
+          PGPASSWORD: test_super_pass
+        run: |
+          ./scripts/test-setup.sh
+          grep '^export ' .test-env | sed -E 's/^export //; s/"//g' >> "$GITHUB_ENV"
+
+      - name: Run integration tests
+        env:
+          # Ledger property test: full CI floor (2000 runs) only on the
+          # nightly schedule (or a manual workflow_dispatch run standing in
+          # for one); PR/push runs 500 for fast feedback. Both are >= the
+          # property test's own local-dev default, so PR runs still
+          # exercise the invariant meaningfully, just not exhaustively.
+          # See CLAUDE.md Phase 4 decisions.
+          PROPERTY_NUM_RUNS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '2000' || '500' }}
+        run: pnpm test
+
+      - name: Fail if any test was skipped
+        env:
+          # Deliberately NOT the same value as the step above, and
+          # deliberately NOT conditioned on event_name at all — this step's
+          # only job is detecting skipped tests (numPendingTests), which
+          # doesn't depend on how many fast-check iterations a passing
+          # property test ran. It used to inherit the same
+          # PROPERTY_NUM_RUNS as "Run integration tests", which meant the
+          # nightly schedule silently ran the 2000-iteration ledger
+          # property test a SECOND time, back to back, just to check a
+          # skip count — the real driver of three consecutive nightly runs
+          # blowing the job's 30-minute timeout before this was found
+          # (the property test alone took 28+ minutes and was still
+          # running when cancelled). A tiny fixed value still proves the
+          # test isn't skipped; it proves nothing about the invariant
+          # holding at scale, which the step above already proved once.
+          PROPERTY_NUM_RUNS: 5
+          PROPERTY_NUM_RUNS_COMMISSION: 5
+        run: |
+          # Run tests with JSON reporter and check for skipped tests
+          cd packages/db
+          npx vitest run --reporter=json 2>/dev/null | tee /tmp/db-results.json || true
+          SKIPPED=$(node -e "const r=require('/tmp/db-results.json'); console.log(r.numPendingTests || 0)" 2>/dev/null || echo "0")
+          if [ "$SKIPPED" != "0" ]; then
+            echo "::error::$SKIPPED integration tests were skipped in packages/db — a skipped security test must never look green"
+            exit 1
+          fi
+          cd ../../apps/api
+          npx vitest run --reporter=json 2>/dev/null | tee /tmp/api-results.json || true
+          SKIPPED=$(node -e "const r=require('/tmp/api-results.json'); console.log(r.numPendingTests || 0)" 2>/dev/null || echo "0")
+          if [ "$SKIPPED" != "0" ]; then
+            echo "::error::$SKIPPED integration tests were skipped in apps/api — a skipped security test must never look green"
+            exit 1
+          fi
+          echo "All integration tests ran — zero skipped."
+
+  e2e-playwright:
+    name: E2E (Playwright against a real browser + built frontend)
+    runs-on: ubuntu-latest
+    # No job here had an upper time bound, so GitHub's 6-hour default
+    # applied: a hung step burned runner time for hours and never
+    # self-reported. Found when a migration blocked on a database lock and
+    # native-upgrade sat in_progress for an hour against a ~3 minute norm.
+    # 30 is far above every job's real duration (longest observed ~8 min)
+    # and far below the point where a hang stops being obvious.
+    timeout-minutes: 30
+    needs: lint-typecheck-build
+    # Standard Postgres/Redis ports, matching the integration-tests job
+    # above and apps/e2e/playwright.config.ts's own fallbacks — so the
+    # same connection strings work here and on a developer's machine
+    # after `scripts/test-setup.sh`, with no CI-only override needed.
+    # (These are GitHub Actions service containers — runner
+    # infrastructure. Nothing in this repo builds or ships an image; see
+    # CLAUDE.md rule #1.)
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: openestate_super
+          POSTGRES_PASSWORD: test_super_pass
+          POSTGRES_DB: openestate_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U openestate_super -d openestate_test"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma client
+        run: pnpm --filter @openestate/db generate
+
+      - name: Install Playwright's Chromium
+        working-directory: apps/e2e
+        run: npx playwright install --with-deps chromium
+
+      # Same reason as the "Build workspace" step in integration-tests
+      # above: apps/api needs to run compiled (correct DI metadata), and
+      # apps/e2e's own CJS imports of @openestate/db/@openestate/shared
+      # resolve to their built dist output, not raw TS source (see
+      # apps/e2e/package.json's deliberate lack of "type": "module" and
+      # fixtures/seed.ts's comment on why).
+      - name: Build workspace
+        run: pnpm build
+
+      # Role names are openestate_test_app/openestate_test_system, NOT a
+      # real install's openestate_app/openestate_system — this job's own
+      # ephemeral service-container Postgres never shares a cluster with a
+      # real install anyway, but scripts/test-setup.sh and this inline copy
+      # are meant to stay in sync in what they create, and the whole point
+      # of the rename (see CHANGELOG's [Unreleased] Security entry) is that
+      # test provisioning never uses the same names a real install does,
+      # anywhere.
+      - name: Create application roles
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: openestate_super
+          PGPASSWORD: test_super_pass
+          PGDATABASE: openestate_test
+        run: |
+          psql <<'EOSQL'
+            CREATE ROLE openestate_test_app WITH LOGIN PASSWORD 'test_app_pass' NOINHERIT;
+            CREATE ROLE openestate_test_system WITH LOGIN PASSWORD 'test_system_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS;
+            GRANT USAGE ON SCHEMA public TO openestate_test_app;
+            GRANT USAGE ON SCHEMA public TO openestate_test_system;
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO openestate_test_app;
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO openestate_test_system;
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO openestate_test_app;
+            ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO openestate_test_system;
+          EOSQL
+
+      - name: Apply migration
+        env:
+          DATABASE_URL: postgresql://openestate_super:test_super_pass@localhost:5432/openestate_test
+        run: |
+          cd packages/db
+          npx prisma migrate deploy
+          npx prisma migrate status
+
+      # The portal RLS helper functions (portal_applicant/portal_broker/
+      # portal_can_access_booking/booking_has_co_applicant) are granted
+      # EXECUTE by the phase6_portal migration to the literal
+      # 'openestate_app'/'openestate_system' names only — see
+      # deploy/native/setup-database.sh's own identical comment. Table
+      # grants alone would leave openestate_test_app/openestate_test_system
+      # unable to call them, breaking every portal RLS policy that does —
+      # exactly the kind of thing this job's own portal specs exercise.
+      # Unconditional here (unlike setup-database.sh's existence-checked
+      # version): this step always runs after "Apply migration" in this
+      # job's fixed order, so the functions always already exist.
+      - name: Grant table-level permissions
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: openestate_super
+          PGPASSWORD: test_super_pass
+          PGDATABASE: openestate_test
+        run: |
+          psql <<'EOSQL'
+            GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO openestate_test_app;
+            GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO openestate_test_system;
+            GRANT EXECUTE ON FUNCTION portal_applicant() TO openestate_test_app, openestate_test_system;
+            GRANT EXECUTE ON FUNCTION portal_broker() TO openestate_test_app, openestate_test_system;
+            GRANT EXECUTE ON FUNCTION portal_can_access_booking(uuid) TO openestate_test_app, openestate_test_system;
+            GRANT EXECUTE ON FUNCTION booking_has_co_applicant(uuid, uuid) TO openestate_test_app;
+          EOSQL
+
+      # No seed step here, unlike integration-tests — apps/e2e's own
+      # global-setup.ts seeds one isolated fixture company per scenario
+      # directly (see apps/e2e/fixtures/seed.ts), not the generic demo
+      # company packages/db/prisma/seed.ts creates.
+      - name: Run Playwright suite
+        working-directory: apps/e2e
+        run: npx playwright test
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: apps/e2e/playwright-report/
+          retention-days: 7
+
+  native-install:
+    name: Native install (real Postgres/Redis/nginx, no Docker)
+    runs-on: ubuntu-latest
+    # No job here had an upper time bound, so GitHub's 6-hour default
+    # applied: a hung step burned runner time for hours and never
+    # self-reported. Found when a migration blocked on a database lock and
+    # native-upgrade sat in_progress for an hour against a ~3 minute norm.
+    # 30 is far above every job's real duration (longest observed ~8 min)
+    # and far below the point where a hang stops being obvious.
+    timeout-minutes: 30
+    needs: lint-typecheck-build
+    steps:
+      - uses: actions/checkout@v4
+
+      # Mirrors deploy/native's own documented prerequisite list
+      # (docs/docs/installation.md §2) — install-native.sh checks for
+      # these and fails loudly with instructions if they're missing, it
+      # never installs them itself. This is what keeps the native path
+      # a permanently-verified install target instead of a one-off VM
+      # check (see CLAUDE.md's "Native install — real VM verification"
+      # entry, which found 8 real bugs a static read of the scripts
+      # never would have).
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql postgresql-client redis-server nginx build-essential python3
+          curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+          sudo apt-get install -y nodejs
+          sudo systemctl enable --now postgresql
+          sudo systemctl enable --now redis-server
+
+      - name: Wait for Postgres and Redis
+        run: |
+          for i in $(seq 1 30); do sudo -u postgres pg_isready && break; [ "$i" -eq 30 ] && { echo "::error::Postgres never became ready"; exit 1; }; sleep 1; done
+          for i in $(seq 1 30); do redis-cli ping | grep -q PONG && break; [ "$i" -eq 30 ] && { echo "::error::Redis never became ready"; exit 1; }; sleep 1; done
+
+      # install-native.sh runs setup-database.sh itself as part of the
+      # documented flow (see deploy/native/install-native.sh) — this is
+      # the same single command an admin runs, not a CI-only shortcut.
+      #
+      # `set -o pipefail` matters here, not just style: a real first run
+      # of this job reported this step as a 0-second success while
+      # install-native.sh had actually failed near-instantly — GitHub
+      # Actions' default bash `run:` doesn't set pipefail, so
+      # `cmd | tee file`'s reported exit code was tee's (always 0), not
+      # install-native.sh's. The health-check step below caught the
+      # resulting broken install, but the real failure reason was masked
+      # by this step reporting green. Same class of bug CLAUDE.md's
+      # "Native install — 8 real bugs" entry documents for the script
+      # itself (bug #2/#5, stdout-capture and errexit-propagation
+      # footguns) — this one was in the CI YAML wrapping it, not the
+      # script.
+      - name: Run install-native.sh (builds the app, runs setup-database.sh, installs systemd + nginx)
+        working-directory: deploy/native
+        run: |
+          set -o pipefail
+          START=$(date +%s)
+          # Invoked exactly as the docs tell a real admin to run it (`sudo
+          # ./install-native.sh`, NOT `sudo bash install-native.sh`) — a
+          # `bash` prefix would exec the script as bash's file argument,
+          # which doesn't require the executable bit and so silently
+          # masked a real bug this job caught once: install-native.sh's
+          # own git-tracked mode (and setup-database.sh's, which it execs
+          # directly) was 100644, no +x. A genuinely fresh `git clone` +
+          # documented `sudo ./install-native.sh` failed with exit 126
+          # ("Permission denied") the moment it tried to exec
+          # setup-database.sh — invisible on the VM this was verified on
+          # because that checkout had accumulated a local chmod that was
+          # never committed. Fixed by setting the tracked mode to 100755
+          # for every deploy/native script real users invoke directly
+          # (install/upgrade/backup/restore/uninstall/setup-database —
+          # lib.sh stays 644, it's only ever sourced). This step must keep
+          # testing the exact documented invocation so a regression here
+          # (e.g. a future script losing +x again) fails CI instead of
+          # being quietly bypassed by a `bash` wrapper.
+          sudo ./install-native.sh 2>&1 | tee /tmp/install-native.log
+          END=$(date +%s)
+          DURATION=$((END - START))
+          echo "install-native.sh ran for ${DURATION}s"
+          # A genuine build (pnpm install alone is 30-60s, the full
+          # multi-package build several minutes more) can never
+          # legitimately finish in under a minute. Catches a false-0
+          # exit code the same class of masking bug this step already
+          # hit once, even if some future change reintroduces it a
+          # different way.
+          if [ "$DURATION" -lt 60 ]; then
+            echo "::error::install-native.sh reported success in only ${DURATION}s — too fast to be a real build+install, treating as a failure regardless of exit code"
+            exit 1
+          fi
+
+      - name: Show install-native.sh output on failure
+        if: failure()
+        run: |
+          echo "::group::Full install-native.sh output"
+          sed 's/\x1b\[[0-9;]*m//g' /tmp/install-native.log 2>/dev/null || echo "(no log file at /tmp/install-native.log)"
+          echo "::endgroup::"
+          # GitHub caps annotations at 10 per step and keeps the first 10
+          # emitted, not the last — a previous run of this step emitted
+          # `tail -n 30` in chronological order and the surviving 10
+          # annotations were lines 30..21 from the end, nowhere near the
+          # actual failure. Emitting only the true last 9 lines (+ this
+          # header = 10) guarantees the failure itself survives the cap.
+          echo "::error::install-native.sh failed — last lines (ANSI codes stripped):"
+          sed 's/\x1b\[[0-9;]*m//g' /tmp/install-native.log 2>/dev/null | tail -n 9 | while IFS= read -r line; do
+            echo "::error::${line}"
+          done
+
+      - name: Assert health endpoint responds over HTTP
+        run: curl -fsS http://localhost/api/v1/health
+
+      # v0.8.4 Part P: pnpm 9's `deploy` writes a stray copy of the release's
+      # .bin tree (see build_release in deploy/native/lib.sh) and warns about
+      # it. The build must hide those lines and remove the stray tree.
+      # v0.8.4 Part M: the API must listen on loopback only (no API_HOST line in the
+      # env file), so nothing on the network can reach :3000 and skip nginx.
+      - name: Assert the API listens on 127.0.0.1:3000 only
+        run: bash scripts/ci/upgrade-checks.sh loopback
+
+      - name: Assert no pnpm "Failed to create bin" warnings and no stray release tree
+        run: |
+          # Each check runs and reports on its own; the step fails if any did.
+          # /tmp/install-native.log is the installer's own output (tee'd), not
+          # this step's echoed source, so the patterns can't match themselves.
+          FAILED=0
+          ID="$(basename "$(readlink -f /opt/openestate/current)")"
+          STRAY="$(sudo find /home /opt /root -path "*/releases/${ID}" -not -path "/opt/openestate/releases/${ID}" 2>/dev/null || true)"
+          if [ -n "$STRAY" ]; then echo "::error::stray release tree left behind: $STRAY"; FAILED=1; fi
+          # build_release hides only pnpm's transient .bin/prisma warning for the
+          # real release tree, and only after verifying the launchers, so any
+          # "Failed to create bin" line left in the log is unclassified.
+          if grep -q "Failed to create bin" /tmp/install-native.log; then
+            grep "Failed to create bin" /tmp/install-native.log
+            echo "::error::the build printed unclassified pnpm bin warnings"; FAILED=1
+          fi
+          if ! grep -q "Deployed launchers verified: prisma, tsx." /tmp/install-native.log; then
+            echo "::error::the build did not report verifying the deployed prisma and tsx launchers"; FAILED=1
+          fi
+          grep "transient launcher warning" /tmp/install-native.log || true
+          [ "$FAILED" -eq 0 ] || exit 1
+          echo "No stray tree, no unclassified bin warnings, launchers verified (release ${ID})."
+
+      - name: Assert login succeeds over HTTP
+        run: |
+          PASSWORD="$(grep -m1 '^   password:' /tmp/install-native.log | awk '{print $2}')"
+          [ -n "$PASSWORD" ] || { echo "::error::could not find the seeded admin password in the install log"; exit 1; }
+          RESPONSE="$(curl -fsS -X POST http://localhost/api/v1/auth/login \
+            -H 'Content-Type: application/json' \
+            -d "{\"email\":\"admin@demo-realty.com\",\"password\":\"${PASSWORD}\"}")"
+          echo "$RESPONSE" | grep -q '"accessToken"' || { echo "::error::login response had no accessToken: $RESPONSE"; exit 1; }
+          echo "Login over HTTP succeeded."
+
+      # The sole-admin-lost-their-phone case. reset-admin-password.sh is the
+      # only way back in when no second admin exists, and until --clear-2fa
+      # it reset the password but left 2FA on — so the admin signed in and
+      # hit a code prompt they could not answer. Asserted by outcome, not by
+      # exit code: does login still demand a code, does the warning reach
+      # stderr, does a session come back, is it audited.
+      # totp_secret is a placeholder: login returns the 2FA-pending response
+      # on (totp_enabled AND totp_secret IS NOT NULL) without decrypting it.
+      - name: Break-glass reset-admin-password.sh clears 2FA only with --clear-2fa
+        working-directory: deploy/native
+        run: |
+          set -o pipefail
+          ADMIN=admin@demo-realty.com
+          psql_db() { sudo -u postgres psql -d openestate -v ON_ERROR_STOP=1 -tAc "$1"; }
+          login() {
+            curl -fsS -X POST http://localhost/api/v1/auth/login \
+              -H 'Content-Type: application/json' \
+              -d "{\"email\":\"${ADMIN}\",\"password\":\"$1\"}"
+          }
+
+          psql_db "UPDATE users SET totp_enabled = true, totp_secret = 'x' WHERE email = '${ADMIN}'"
+          ADMIN_ID="$(psql_db "SELECT id FROM users WHERE email = '${ADMIN}'")"
+
+          # 1. Without the flag: password changes, 2FA stays, warning on stderr, exit 0.
+          sudo ./reset-admin-password.sh --email "$ADMIN" --password 'BreakGlassNoFlag123' \
+            >/tmp/bg-noflag.out 2>/tmp/bg-noflag.err \
+            || { echo "::error::reset-admin-password.sh without --clear-2fa exited non-zero"; cat /tmp/bg-noflag.out /tmp/bg-noflag.err; exit 1; }
+          grep -q 'will NOT restore access' /tmp/bg-noflag.err || { echo "::error::no 2FA warning on stderr"; cat /tmp/bg-noflag.err; exit 1; }
+          grep -q -- '--clear-2fa' /tmp/bg-noflag.err || { echo "::error::warning does not tell the operator to re-run with --clear-2fa"; exit 1; }
+          if grep -q 'will NOT restore access' /tmp/bg-noflag.out; then echo "::error::2FA warning went to stdout, not stderr"; exit 1; fi
+          login 'BreakGlassNoFlag123' | grep -q '"requiresTwoFactor":true' \
+            || { echo "::error::without --clear-2fa, login should still demand a 2FA code"; exit 1; }
+          [ "$(psql_db "SELECT count(*) FROM audit_logs WHERE action = 'TOTP_RESET_BY_ADMIN' AND entity_id = '${ADMIN_ID}'")" = "0" ] \
+            || { echo "::error::a password-only reset wrote a 2FA reset audit row"; exit 1; }
+
+          # 2. With the flag: 2FA cleared, the password alone signs in, one audit row.
+          sudo ./reset-admin-password.sh --email "$ADMIN" --password 'BreakGlassWithFlag123' --clear-2fa \
+            || { echo "::error::reset-admin-password.sh --clear-2fa failed"; exit 1; }
+          RESPONSE="$(login 'BreakGlassWithFlag123')"
+          echo "$RESPONSE" | grep -q '"accessToken"' || { echo "::error::after --clear-2fa, login returned no session: $RESPONSE"; exit 1; }
+          if echo "$RESPONSE" | grep -q 'requiresTwoFactor'; then echo "::error::after --clear-2fa, login still asks for a code"; exit 1; fi
+          [ "$(psql_db "SELECT totp_enabled OR totp_secret IS NOT NULL OR cardinality(recovery_codes) > 0 OR failed_totp_attempts <> 0 OR totp_locked_until IS NOT NULL FROM users WHERE id = '${ADMIN_ID}'")" = "f" ] \
+            || { echo "::error::--clear-2fa left 2FA state behind"; exit 1; }
+          AUDIT="$(psql_db "SELECT count(*) FROM audit_logs WHERE action = 'TOTP_RESET_BY_ADMIN' AND entity_id = '${ADMIN_ID}' AND user_id IS NULL AND after->>'surface' = 'cli' AND (after->>'wasEnabled')::boolean AND abs(extract(epoch FROM created_at - (now() AT TIME ZONE 'UTC'))) < 600")"
+          [ "$AUDIT" = "1" ] || { echo "::error::expected exactly one CLI TOTP_RESET_BY_ADMIN audit row, found ${AUDIT}"; psql_db "SELECT action, user_id, after, created_at FROM audit_logs WHERE entity_id = '${ADMIN_ID}'"; exit 1; }
+          echo "Break-glass --clear-2fa verified."
+
+      - name: Dump journalctl on failure
+        if: failure()
+        run: |
+          echo "::group::journalctl -u openestate-api"
+          sudo journalctl -u openestate-api -n 300 --no-pager || echo "(unit not found / never started)"
+          echo "::endgroup::"
+          # Each step gets its own separate 10-annotation cap (see the
+          # earlier commit fixing the same truncation on the install-log
+          # step) — kept to 8 lines + this header so nothing here gets
+          # silently dropped the way a 20-line dump would.
+          echo "::error::journalctl -u openestate-api (last 8 lines):"
+          (sudo journalctl -u openestate-api -n 8 --no-pager 2>/dev/null || echo "(unit not found / never started)") | while IFS= read -r line; do
+            echo "::error::${line}"
+          done
+
+      - name: Dump nginx/postgres status on failure
+        if: failure()
+        run: |
+          echo "::group::systemctl status postgresql"
+          sudo systemctl status postgresql --no-pager || true
+          echo "::endgroup::"
+          echo "::group::nginx -T"
+          sudo nginx -T || true
+          echo "::endgroup::"
+
+      - name: Check dmesg for segfaults on failure
+        if: failure()
+        run: |
+          echo "::group::dmesg segfault entries"
+          sudo dmesg -T 2>/dev/null | grep -iE 'segfault|general protection' || echo "(none / dmesg unavailable)"
+          echo "::endgroup::"
+          # Names the exact crashing binary/library + offset — the single
+          # most useful signal for a native-module SIGSEGV, which is
+          # otherwise invisible: systemd's own log only shows "Main
+          # process exited, code=dumped, status=11/SEGV", never why.
+          echo "::error::dmesg segfault entries (names the exact crashing binary/library):"
+          (sudo dmesg -T 2>/dev/null | grep -iE 'segfault|general protection' || echo "(none found)") | tail -n 8 | while IFS= read -r line; do
+            echo "::error::${line}"
+          done
+
+      - name: Coredump backtrace on failure
+        if: failure()
+        run: |
+          # dmesg found nothing on a prior run — expected, not a dead end:
+          # kernel.print-fatal-signals defaults off on Ubuntu, so a plain
+          # SIGSEGV never reaches dmesg at all; systemd-coredump (which DID
+          # catch it — "Failed with result 'core-dump'" in journalctl) is
+          # the real source for a backtrace naming the crashing frame.
+          sleep 2
+          echo "::group::coredumpctl list"
+          sudo coredumpctl list --no-pager 2>&1 || echo "(coredumpctl unavailable or no dumps)"
+          echo "::endgroup::"
+          BT="$(sudo coredumpctl info --no-pager 2>&1 | tail -n 40)"
+          echo "::group::coredumpctl info (most recent dump, full)"
+          echo "$BT"
+          echo "::endgroup::"
+          echo "::error::coredumpctl backtrace (names the crashing frame):"
+          echo "$BT" | tail -n 9 | while IFS= read -r line; do
+            echo "::error::${line}"
+          done
+
+  native-upgrade-from-populated:
+    # Both bugs in CLAUDE.md's "v0.2.0 — upgrade-path permission delivery"
+    # entry (permissions never synced to an existing install; system roles
+    # rejecting permission edits) were invisible to every prior CI job and
+    # VM walkthrough because every one of them started from a FRESH
+    # install. This job starts from a POPULATED, PREVIOUSLY-CUSTOMISED
+    # install instead — the only way to catch "does an upgrade actually
+    # deliver new stuff, and leave old stuff alone" as a real regression
+    # gate instead of a one-off manual check.
+    name: Native upgrade (populated DB, real Postgres/Redis/nginx)
+    runs-on: ubuntu-latest
+    # No job here had an upper time bound, so GitHub's 6-hour default
+    # applied: a hung step burned runner time for hours and never
+    # self-reported. Found when a migration blocked on a database lock and
+    # native-upgrade sat in_progress for an hour against a ~3 minute norm.
+    # 30 is far above every job's real duration (longest observed ~8 min)
+    # and far below the point where a hang stops being obvious.
+    timeout-minutes: 30
+    needs: lint-typecheck-build
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # need real history to check out an older ref, then return to HEAD
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql postgresql-client redis-server nginx build-essential python3 jq
+          curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+          sudo apt-get install -y nodejs
+          sudo systemctl enable --now postgresql
+          sudo systemctl enable --now redis-server
+
+      - name: Wait for Postgres and Redis
+        run: |
+          for i in $(seq 1 30); do sudo -u postgres pg_isready && break; [ "$i" -eq 30 ] && { echo "::error::Postgres never became ready"; exit 1; }; sleep 1; done
+          for i in $(seq 1 30); do redis-cli ping | grep -q PONG && break; [ "$i" -eq 30 ] && { echo "::error::Redis never became ready"; exit 1; }; sleep 1; done
+
+      - name: Check out the previous-release baseline
+        run: |
+          # v0.1.2 itself still pins the old `argon2` native package, which
+          # SIGSEGVs at module-LOAD time specifically on GitHub's
+          # ubuntu-latest hosted runners (see CLAUDE.md's two SIGSEGV
+          # investigations, resolved by replacing it with @node-rs/argon2).
+          # Installing literal v0.1.2 here would crash during the very
+          # first seed step, for a reason that has nothing to do with what
+          # this job tests. `ci-baseline-argon2-fix` is a tag (not a raw
+          # SHA, so a future history rewrite can't silently break this
+          # step again) pinned to the oldest commit that can reliably
+          # install on this runner class, standing in for "the previous
+          # release" as this job's baseline. If a real tagged release ever
+          # supersedes v0.1.2, point this at that tag instead.
+          BASELINE_REF=ci-baseline-argon2-fix
+          echo "Baseline ref: ${BASELINE_REF} ($(git log -1 --format='%h %s' "$BASELINE_REF"))"
+          git checkout "$BASELINE_REF"
+
+      - name: Install the baseline release
+        working-directory: deploy/native
+        run: |
+          set -o pipefail
+          sudo ./install-native.sh 2>&1 | tee /tmp/install-baseline.log
+          PASSWORD="$(grep -m1 '^   password:' /tmp/install-baseline.log | awk '{print $2}')"
+          [ -n "$PASSWORD" ] || { echo "::error::no admin password found in the baseline install log"; exit 1; }
+          echo "ADMIN_PASSWORD=${PASSWORD}" >> "$GITHUB_ENV"
+
+      - name: Seed and customise data on the baseline release, over real HTTP
+        run: |
+          set -euo pipefail
+          COOKIES=/tmp/cookies-baseline.txt
+          LOGIN="$(curl -fsS -c "$COOKIES" -X POST http://localhost/api/v1/auth/login \
+            -H 'Content-Type: application/json' \
+            -d "{\"email\":\"admin@demo-realty.com\",\"password\":\"${ADMIN_PASSWORD}\"}")"
+          TOKEN="$(echo "$LOGIN" | jq -r .accessToken)"
+          CSRF="$(grep openestate_csrf "$COOKIES" | awk '{print $NF}')"
+          # No -f: on an HTTP error, -f suppresses the response body entirely
+          # (just a bare "curl: (22)" and nothing else to debug from) — every
+          # call site below checks the actual JSON shape it got back instead,
+          # so a real failure prints the server's own error message.
+          auth()   { curl -sS -b "$COOKIES" -H "Authorization: Bearer ${TOKEN}" "$@"; }
+          mutate() { curl -sS -b "$COOKIES" -H "Authorization: Bearer ${TOKEN}" -H "X-CSRF-Token: ${CSRF}" -H 'Content-Type: application/json' "$@"; }
+
+          # Sanity check the baseline is genuinely "before" — if v0.2.0's
+          # permission already exists here, this job's premise is broken
+          # and every later assertion would be meaningless.
+          ALL_PERMS="$(auth http://localhost/api/v1/roles/permissions)"
+          if echo "$ALL_PERMS" | jq -e '.[] | select(.key=="inventory.unit.plc-manage")' > /dev/null; then
+            echo "::error::inventory.unit.plc-manage already present on the baseline release — BASELINE_REF is no longer 'previous', update it"
+            exit 1
+          fi
+
+          # Customise a seeded master: deactivate "Website" (Inquiry
+          # Source). Must survive the upgrade untouched — an admin who
+          # deactivated a default master should never see it resurrected.
+          WEBSITE_ID="$(auth http://localhost/api/v1/masters/inquiry-sources | jq -r '.data[] | select(.name=="Website") | .id')"
+          [ -n "$WEBSITE_ID" ] && [ "$WEBSITE_ID" != "null" ] || { echo "::error::'Website' inquiry source not found on the baseline install"; exit 1; }
+          mutate -X PATCH "http://localhost/api/v1/masters/inquiry-sources/${WEBSITE_ID}" -d '{"isActive": false}' > /dev/null
+
+          # Customise roles: create a custom (non-system) role with a
+          # deliberately narrow permission set — exactly the kind of
+          # admin-owned data sync-permissions.ts's own doc comment says
+          # must never be touched by an automatic sync. Must survive
+          # byte-for-byte. Slug uses underscores, not hyphens: the baseline
+          # release's createRoleSchema (fixed later, in c86689b) only
+          # accepted [a-z][a-z0-9_]* — a hyphen here 400s on baseline.
+          READ_PERM_ID="$(echo "$ALL_PERMS" | jq -r '.[] | select(.key=="admin.role.read") | .id')"
+          CREATE_RES="$(mutate -X POST http://localhost/api/v1/roles \
+            -d "{\"name\":\"E2E Upgrade Custom Role\",\"slug\":\"e2e_upgrade_custom_role\",\"permissionIds\":[\"${READ_PERM_ID}\"]}")"
+          CUSTOM_ROLE_ID="$(echo "$CREATE_RES" | jq -r .id)"
+          [ -n "$CUSTOM_ROLE_ID" ] && [ "$CUSTOM_ROLE_ID" != "null" ] || { echo "::error::failed to create the custom role on baseline: ${CREATE_RES}"; exit 1; }
+
+          # A seeded SYSTEM role, to prove after the upgrade that it can be
+          # granted the new permission (the RolesService fix) — captured
+          # now so the assertion step doesn't have to re-derive it.
+          SYSTEM_ROLE_ID="$(auth http://localhost/api/v1/roles | jq -r '.[] | select(.slug=="company_admin") | .id')"
+          [ -n "$SYSTEM_ROLE_ID" ] && [ "$SYSTEM_ROLE_ID" != "null" ] || { echo "::error::company_admin system role not found on the baseline install"; exit 1; }
+
+          # Premise for assertion 6: the baseline's seeded broker portal role
+          # holds the staff permission reports.broker.view, which the
+          # upgrade must remove. If it doesn't, assertion 6 proves nothing.
+          auth http://localhost/api/v1/roles \
+            | jq -e '.[] | select(.slug=="broker") | .permissions[].permission.key | select(. == "reports.broker.view")' > /dev/null \
+            || { echo "::error::baseline broker role does not hold reports.broker.view — assertion 6's premise is broken"; exit 1; }
+
+          echo "WEBSITE_ID=${WEBSITE_ID}" >> "$GITHUB_ENV"
+          echo "CUSTOM_ROLE_ID=${CUSTOM_ROLE_ID}" >> "$GITHUB_ENV"
+          echo "SYSTEM_ROLE_ID=${SYSTEM_ROLE_ID}" >> "$GITHUB_ENV"
+
+      - name: Check out the current release
+        run: git checkout "${{ github.sha }}"
+
+      - name: Run upgrade-native.sh
+        working-directory: deploy/native
+        run: |
+          set -o pipefail
+          START=$(date +%s)
+          # --no-backup: backup-native.sh needs no external creds (it dumps
+          # locally), but this job is testing the upgrade sequence itself,
+          # not the backup step — skip it to keep the job focused and fast.
+          sudo ./upgrade-native.sh --no-backup 2>&1 | tee /tmp/upgrade.log
+          END=$(date +%s)
+          DURATION=$((END - START))
+          echo "upgrade-native.sh ran for ${DURATION}s"
+          if [ "$DURATION" -lt 20 ]; then
+            echo "::error::upgrade-native.sh reported success in only ${DURATION}s — too fast to be a real build+migrate+cutover, treating as a failure regardless of exit code"
+            exit 1
+          fi
+
+      - name: Assert the app boots healthy after upgrade
+        run: curl -fsS http://localhost/api/v1/health
+
+      # v0.8.4 Part M: the API must listen on loopback only (no API_HOST line in the
+      # env file), so nothing on the network can reach :3000 and skip nginx.
+      - name: Assert the API listens on 127.0.0.1:3000 only
+        run: bash scripts/ci/upgrade-checks.sh loopback
+
+      - name: Assert nothing was lost, and new permissions arrived
+        run: |
+          set -euo pipefail
+          COOKIES=/tmp/cookies-upgraded.txt
+          LOGIN="$(curl -sS -c "$COOKIES" -X POST http://localhost/api/v1/auth/login \
+            -H 'Content-Type: application/json' \
+            -d "{\"email\":\"admin@demo-realty.com\",\"password\":\"${ADMIN_PASSWORD}\"}")"
+          echo "$LOGIN" | jq -e '.accessToken' > /dev/null || { echo "::error::login with the ORIGINAL admin password failed after upgrade — a real customer's session/credentials must survive an upgrade: ${LOGIN}"; exit 1; }
+          TOKEN="$(echo "$LOGIN" | jq -r .accessToken)"
+          CSRF="$(grep openestate_csrf "$COOKIES" | awk '{print $NF}')"
+          # No -f, same reasoning as the baseline-customisation step: every
+          # call site below checks the JSON shape it got back explicitly.
+          auth()   { curl -sS -b "$COOKIES" -H "Authorization: Bearer ${TOKEN}" "$@"; }
+          mutate() { curl -sS -b "$COOKIES" -H "Authorization: Bearer ${TOKEN}" -H "X-CSRF-Token: ${CSRF}" -H 'Content-Type: application/json' "$@"; }
+
+          # 1. The deactivated master stayed deactivated — not resurrected.
+          WEBSITE_ACTIVE="$(auth "http://localhost/api/v1/masters/inquiry-sources/${WEBSITE_ID}" | jq -r .isActive)"
+          [ "$WEBSITE_ACTIVE" = "false" ] || { echo "::error::'Website' inquiry source is active again after upgrade (was deactivated pre-upgrade) — a master sync resurrected admin-deleted data"; exit 1; }
+
+          # 2. The custom role's permission set is byte-for-byte unchanged.
+          CUSTOM_ROLE="$(auth "http://localhost/api/v1/roles/${CUSTOM_ROLE_ID}")"
+          CUSTOM_ROLE_PERM_COUNT="$(echo "$CUSTOM_ROLE" | jq '.permissions | length')"
+          [ "$CUSTOM_ROLE_PERM_COUNT" = "1" ] || { echo "::error::custom role's permission count changed across the upgrade (expected 1, got ${CUSTOM_ROLE_PERM_COUNT}): ${CUSTOM_ROLE}"; exit 1; }
+          echo "$CUSTOM_ROLE" | jq -e '.permissions[0].permission.key == "admin.role.read"' > /dev/null || { echo "::error::custom role's permission changed across the upgrade: ${CUSTOM_ROLE}"; exit 1; }
+
+          # 3. v0.2.0's new permissions arrived (the sync-permissions.ts fix).
+          ALL_PERMS_AFTER="$(auth http://localhost/api/v1/roles/permissions)"
+          for KEY in inventory.unit.plc-manage inventory.unit.charge-manage; do
+            echo "$ALL_PERMS_AFTER" | jq -e --arg k "$KEY" '.[] | select(.key == $k)' > /dev/null \
+              || { echo "::error::permission '${KEY}' did not arrive after upgrade — sync-permissions.ts regression"; exit 1; }
+          done
+
+          # 3b. super_admin must hold EVERY permission after an upgrade.
+          # Assertion 3 above only proves the permission ROWS arrived; it
+          # says nothing about whether any role can actually USE them.
+          # That gap shipped for four consecutive releases, each with this
+          # job green: on a real v0.1.2 -> v0.2.3 upgrade of a
+          # verification VM, `permissions` had all 142 rows while
+          # super_admin still held only the 140 it was seeded with,
+          # silently making v0.2.0's PLC pricing UI unreachable on every
+          # upgraded install. super_admin is the only role this is
+          # assertable for — ROLE_PERMISSIONS.super_admin is literally
+          # Object.values(PERMISSIONS), so "all of them" is its
+          # definition, not a default. Every other role is deliberately
+          # left alone (an admin may have narrowed it), which is why this
+          # check is scoped to this one slug.
+          ROLES_AFTER="$(auth http://localhost/api/v1/roles)"
+          echo "$ROLES_AFTER" | jq -e '.[] | select(.slug=="super_admin")' > /dev/null \
+            || { echo "::error::no super_admin role found after upgrade — cannot verify permission completeness"; exit 1; }
+          echo "$ALL_PERMS_AFTER" | jq -r '.[].key' | sort > /tmp/all-perm-keys.txt
+          echo "$ROLES_AFTER" | jq -r '.[] | select(.slug=="super_admin") | .permissions[].permission.key' | sort > /tmp/super-admin-keys.txt
+          MISSING_FOR_SUPER="$(comm -23 /tmp/all-perm-keys.txt /tmp/super-admin-keys.txt || true)"
+          if [ -n "$MISSING_FOR_SUPER" ]; then
+            echo "::error::super_admin is missing $(echo "$MISSING_FOR_SUPER" | wc -l) permission(s) after upgrade — a release added permissions that the most privileged role cannot use. Missing: $(echo "$MISSING_FOR_SUPER" | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "super_admin holds all $(wc -l < /tmp/all-perm-keys.txt) permissions after upgrade."
+
+          # 4. A SEEDED SYSTEM ROLE can be granted the new permission — the
+          # RolesService fix (task #63) exercised through the actual
+          # upgrade path, not just a fresh install.
+          PLC_PERM_ID="$(echo "$ALL_PERMS_AFTER" | jq -r '.[] | select(.key=="inventory.unit.plc-manage") | .id')"
+          SYSTEM_ROLE_BEFORE="$(auth "http://localhost/api/v1/roles/${SYSTEM_ROLE_ID}")"
+          SYSTEM_ROLE_NAME="$(echo "$SYSTEM_ROLE_BEFORE" | jq -r .name)"
+          EXISTING_PERM_IDS="$(echo "$SYSTEM_ROLE_BEFORE" | jq -c '[.permissions[].permission.id]')"
+          NEW_PERM_IDS="$(echo "$EXISTING_PERM_IDS" | jq -c --arg p "$PLC_PERM_ID" '. + [$p]')"
+          GRANT_RES="$(mutate -X PATCH "http://localhost/api/v1/roles/${SYSTEM_ROLE_ID}" \
+            -d "{\"name\":\"${SYSTEM_ROLE_NAME}\",\"permissionIds\":${NEW_PERM_IDS}}")"
+          echo "$GRANT_RES" | jq -e --arg k "inventory.unit.plc-manage" '.permissions[].permission.key | select(. == $k)' > /dev/null \
+            || { echo "::error::granting the new permission to a seeded system role failed after upgrade: ${GRANT_RES}"; exit 1; }
+
+          # 5. Outcome: a broker portal account created now, over HTTP
+          # (broker -> invite -> consume), loads its own dashboard and is
+          # refused a staff broker report. Uses a real portal session, not
+          # the role table, so it proves what a broker actually gets.
+          BROKER_RES="$(mutate -X POST http://localhost/api/v1/brokers \
+            -d '{"name":"E2E Upgrade Broker","phone":"9000000123"}')"
+          BROKER_ID="$(echo "$BROKER_RES" | jq -r .id)"
+          [ -n "$BROKER_ID" ] && [ "$BROKER_ID" != "null" ] || { echo "::error::failed to create a broker after upgrade: ${BROKER_RES}"; exit 1; }
+          INVITE_RES="$(mutate -X POST http://localhost/api/v1/admin/portal-invites \
+            -d "{\"brokerId\":\"${BROKER_ID}\",\"channel\":\"SMS\"}")"
+          INVITE_ID="$(echo "$INVITE_RES" | jq -r .inviteId)"
+          INVITE_TOKEN="$(echo "$INVITE_RES" | jq -r .token)"
+          [ -n "$INVITE_ID" ] && [ "$INVITE_ID" != "null" ] || { echo "::error::failed to create a broker portal invite after upgrade: ${INVITE_RES}"; exit 1; }
+          CONSUME_RES="$(curl -sS -X POST "http://localhost/api/v1/portal/auth/invite/${INVITE_ID}/consume" \
+            -H 'Content-Type: application/json' \
+            -d "{\"token\":\"${INVITE_TOKEN}\",\"password\":\"UpgradeBrokerPass123\"}")"
+          BROKER_TOKEN="$(echo "$CONSUME_RES" | jq -r .accessToken)"
+          [ -n "$BROKER_TOKEN" ] && [ "$BROKER_TOKEN" != "null" ] || { echo "::error::broker could not complete the portal invite after upgrade: ${CONSUME_RES}"; exit 1; }
+          DASH_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${BROKER_TOKEN}" http://localhost/api/v1/portal/broker/dashboard)"
+          [ "$DASH_STATUS" = "200" ] || { echo "::error::broker portal session got ${DASH_STATUS} on its own dashboard after upgrade (expected 200)"; exit 1; }
+          REPORT_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${BROKER_TOKEN}" http://localhost/api/v1/reports/brokers/summary)"
+          [ "$REPORT_STATUS" = "403" ] || { echo "::error::broker portal session got ${REPORT_STATUS} on the staff broker report after upgrade (expected 403)"; exit 1; }
+
+          # 6. The upgrade printed the removal of the baseline broker role's
+          # staff permission (premise checked on the baseline above).
+          grep -qF "PORTAL ROLES: REMOVED 1 NON-PORTAL PERMISSION GRANT(S) FROM 1 ROLE(S)." /tmp/upgrade.log \
+            || { echo "::error::upgrade output did not report removing the broker role's staff permission"; exit 1; }
+
+          echo "All upgrade-path assertions passed: master customisation preserved, custom role preserved, new permissions delivered, system role can be granted them, broker portal account limited to its own surface."
+
+      - name: Dump journalctl on failure
+        if: failure()
+        run: |
+          echo "::group::journalctl -u openestate-api"
+          sudo journalctl -u openestate-api -n 300 --no-pager || echo "(unit not found / never started)"
+          echo "::endgroup::"
+          echo "::error::journalctl -u openestate-api (last 8 lines):"
+          (sudo journalctl -u openestate-api -n 8 --no-pager 2>/dev/null || echo "(unit not found / never started)") | while IFS= read -r line; do
+            echo "::error::${line}"
+          done
+
+  # v0.8.4 Part O. Real servers upgrade from an earlier release, with the
+  # upgrade script that release shipped. The job above starts from a fixed old
+  # baseline and runs the new script, so it never proved that path. Variants:
+  # clean data; per migration worth its own failure test, one planted orphan
+  # row (the new foreign key must be left NOT VALID and reported, never block
+  # the upgrade) and one forced lock timeout (the previous version must keep
+  # working on the half-migrated database, the release-notes recovery command
+  # must be needed and must work, and the retry must succeed).
+  # scripts/ci/test-upgrade-matrix.mjs (lint job) fails if a variant is
+  # removed, renamed, pointed at another migration, or left with no steps.
+  native-upgrade-from-previous-release:
+    name: Upgrade from the previous release (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: lint-typecheck-build
+    strategy:
+      fail-fast: false
+      matrix:
+        # `exercises` names the migration a negative variant is about. Such a
+        # variant starts from the newest release WITHOUT that migration, so the
+        # upgrade always crosses it (a release with no migrations of its own
+        # can't time out or orphan anything). The clean variant leaves it empty
+        # and starts from the previous release. When a release adds a migration
+        # worth its own failure test, add a variant here that names it.
+        include:
+          - variant: clean
+            kind: clean
+            exercises: ""
+          # v0.8.4's restored foreign keys (start: v0.8.3).
+          - variant: orphan-fk
+            kind: orphan
+            exercises: 20261022000000_restore_foreign_keys
+          - variant: lock-fk
+            kind: lock
+            exercises: 20261022000000_restore_foreign_keys
+            lock_table: users
+            recovery_notes: docs/releases/v0.8.4-release-notes.md
+          # v0.9's booking interest rule key (start: v0.8.5).
+          - variant: orphan-interest
+            kind: orphan
+            exercises: 20261101000000_booking_interest_rule
+          - variant: lock-interest
+            kind: lock
+            exercises: 20261101000000_booking_interest_rule
+            lock_table: bookings
+            recovery_notes: docs/releases/v0.9.0-release-notes.md
+    env:
+      STATE: /tmp/upgrade-state.json
+      SRC: /opt/openestate-src
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the previous release tag and the commit under test must both exist here
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql postgresql-client redis-server nginx build-essential python3 jq
+          curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+          sudo apt-get install -y nodejs
+          sudo systemctl enable --now postgresql
+          sudo systemctl enable --now redis-server
+          for i in $(seq 1 30); do sudo -u postgres pg_isready && break; [ "$i" -eq 30 ] && { echo "::error::Postgres never became ready"; exit 1; }; sleep 1; done
+          for i in $(seq 1 30); do redis-cli ping | grep -q PONG && break; [ "$i" -eq 30 ] && { echo "::error::Redis never became ready"; exit 1; }; sleep 1; done
+
+      - name: Install the previous release with its own install-native.sh
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+          source deploy/native/lib.sh
+          MIG="${{ matrix.exercises }}"
+          if [ -n "$MIG" ]; then
+            # The newest lower tag without the migration this variant is about.
+            PREV="$(release_tag_before_migration . "$MIG" 2>/tmp/prev-tag.err)" || { echo "::error::$(cat /tmp/prev-tag.err)"; exit 1; }
+          else
+            # The newest tag whose version is lower than this commit's, so a
+            # commit after a release still starts from the release before it.
+            PREV="$(previous_release_tag . 2>/tmp/prev-tag.err)" || { echo "::error::$(cat /tmp/prev-tag.err)"; exit 1; }
+          fi
+          echo "Start release: ${PREV} ($(git log -1 --format='%h %s' "$PREV"))"
+          echo "Upgrade under test (${{ matrix.variant }}): ${PREV} -> $(jq -r .version package.json) at ${HEAD_SHA}${MIG:+, crossing migration ${MIG}}"
+          echo "PREV_TAG=${PREV}" >> "$GITHUB_ENV"
+          echo "HEAD_SHA=${HEAD_SHA}" >> "$GITHUB_ENV"
+          # The server's source folder clones THIS checkout, so the previous
+          # release's own upgrade script can fetch the commit under test by
+          # its sha (a PR merge commit is on no GitHub branch).
+          git config uploadpack.allowAnySHA1InWant true
+          sudo git config --system --add safe.directory '*'
+          sudo git clone --quiet --no-local "file://${GITHUB_WORKSPACE}" "$SRC"
+          sudo git -C "$SRC" checkout --quiet --detach "$PREV"
+          cd "$SRC/deploy/native"
+          sudo ./install-native.sh 2>&1 | tee /tmp/install-prev.log
+          PASSWORD="$(grep -m1 '^   password:' /tmp/install-prev.log | awk '{print $2}')"
+          [ -n "$PASSWORD" ] || { echo "::error::no admin password found in the install log"; exit 1; }
+          echo "::add-mask::${PASSWORD}"
+          echo "ADMIN_PASSWORD=${PASSWORD}" >> "$GITHUB_ENV"
+          V="$(curl -fsS http://localhost/api/v1/health | jq -r .version)"
+          [ "v${V}" = "$PREV" ] || { echo "::error::installed version ${V} is not ${PREV}"; exit 1; }
+
+      - name: Add data and open one staff and one portal session (over HTTP)
+        run: node scripts/ci/upgrade-scenario.mjs seed
+
+      # The start release predates ${{ matrix.exercises }} (v0.8.3): the
+      # webhook_endpoints creator key doesn't exist yet, so an endpoint
+      # "created by" a user that never existed is accepted. The upgrade must
+      # add the key NOT VALID, leave the row alone and report it.
+      - name: "Variant orphan-fk: a webhook endpoint created by a user that does not exist"
+        if: matrix.variant == 'orphan-fk'
+        run: |
+          set -euo pipefail
+          # The start release predates ${{ matrix.exercises }}, so this foreign
+          # key doesn't exist yet and a webhook endpoint "created by" a user that
+          # never existed is accepted.
+          [ "$(cd / && sudo -u postgres psql -d openestate -AtX -c "SELECT count(*) FROM pg_constraint WHERE conname = 'webhook_endpoints_created_by_id_fkey'")" = "0" ] \
+            || { echo "::error::${PREV_TAG} already has webhook_endpoints_created_by_id_fkey, so no orphan can be planted; the start release is wrong"; exit 1; }
+          (cd / && sudo -u postgres psql -d openestate -v ON_ERROR_STOP=1 -c \
+            "INSERT INTO webhook_endpoints (id, company_id, name, url, secret_ciphertext, secret_key_version, event_types, created_by_id, updated_at)
+             VALUES (gen_random_uuid(), (SELECT id FROM companies ORDER BY created_at LIMIT 1), 'Orphan hook', 'https://example.invalid/hook', 'x', 1, '{}', gen_random_uuid(), now())")
+
+      # The start release predates ${{ matrix.exercises }} (v0.8.5), which
+      # replaces bookings_interest_rule_id_fkey (SET NULL -> RESTRICT). Plant
+      # the state an earlier orphan leaves: the key NOT VALID and one booking
+      # pointing at a rule that doesn't exist. The upgrade must keep the new
+      # key NOT VALID, leave the row alone, report it, and count the booking
+      # as having no interest rule.
+      - name: "Variant orphan-interest: a booking whose interest rule does not exist"
+        if: matrix.variant == 'orphan-interest'
+        run: |
+          set -euo pipefail
+          q() { (cd / && sudo -u postgres psql -d openestate -AtX -v ON_ERROR_STOP=1 -c "$1"); }
+          ORPHAN_BOOKING="$(q "SELECT id FROM bookings ORDER BY created_at LIMIT 1")"
+          ORPHAN_RULE="$(q "SELECT gen_random_uuid()")"
+          [ -n "$ORPHAN_BOOKING" ] || { echo "::error::no booking to plant the orphan on"; exit 1; }
+          q "BEGIN;
+             ALTER TABLE bookings DROP CONSTRAINT bookings_interest_rule_id_fkey;
+             UPDATE bookings SET interest_rule_id = '${ORPHAN_RULE}' WHERE id = '${ORPHAN_BOOKING}';
+             ALTER TABLE bookings ADD CONSTRAINT bookings_interest_rule_id_fkey FOREIGN KEY (interest_rule_id) REFERENCES interest_rules(id) ON DELETE SET NULL ON UPDATE CASCADE NOT VALID;
+             COMMIT;"
+          [ "$(q "SELECT confdeltype::text || convalidated::text FROM pg_constraint WHERE conname = 'bookings_interest_rule_id_fkey'")" = "nfalse" ] \
+            || { echo "::error::the planted key is not ON DELETE SET NULL, NOT VALID"; exit 1; }
+          echo "ORPHAN_BOOKING=${ORPHAN_BOOKING}" >> "$GITHUB_ENV"
+          echo "ORPHAN_RULE=${ORPHAN_RULE}" >> "$GITHUB_ENV"
+
+      - name: "Variant ${{ matrix.variant }}: upgrade with the previous script while ${{ matrix.lock_table }} is locked"
+        if: matrix.kind == 'lock'
+        run: |
+          set -uo pipefail
+          LOCK_TABLE="${{ matrix.lock_table }}"
+          FIRST_MIGRATION="${{ matrix.exercises }}"
+          # Hold ROW EXCLUSIVE on it: ordinary writes still work, but the
+          # migration's lock on it (SHARE ROW EXCLUSIVE to add a foreign key,
+          # ACCESS EXCLUSIVE to alter the table) must wait, and with a 3 s
+          # lock_timeout the file fails cleanly.
+          (cd / && sudo -u postgres env PGAPPNAME=o-lock-holder psql -d openestate -c             "BEGIN; LOCK TABLE ${LOCK_TABLE} IN ROW EXCLUSIVE MODE; SELECT pg_sleep(900);" >/dev/null 2>&1) &
+          HELD=0
+          for i in $(seq 1 30); do
+            HELD="$(cd / && sudo -u postgres psql -d openestate -AtX -c "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.application_name = 'o-lock-holder' AND l.relation = '${LOCK_TABLE}'::regclass AND l.granted")"
+            [ "$HELD" = "1" ] && break; sleep 1
+          done
+          [ "$HELD" = "1" ] || { echo "::error::could not take the lock on ${LOCK_TABLE}"; exit 1; }
+          cd "$SRC/deploy/native"
+          set +e   # the step runs under bash -e; this command is expected to fail
+          sudo MIGRATION_LOCK_TIMEOUT=3s ./upgrade-native.sh --no-backup --ref "$HEAD_SHA" 2>&1 | tee /tmp/upgrade-attempt1.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          [ "$RC" -ne 0 ] || { echo "::error::the upgrade succeeded although ${LOCK_TABLE} was locked; the variant proves nothing"; exit 1; }
+          grep -qi "lock timeout" /tmp/upgrade-attempt1.log || { echo "::error::the first attempt did not fail on the lock timeout"; exit 1; }
+          q() { (cd / && sudo -u postgres psql -d openestate -AtX -c "$1"); }
+          # The migration this variant is about failed, and is the one that failed.
+          [ "$(q "SELECT count(*) FROM _prisma_migrations WHERE migration_name = '${FIRST_MIGRATION}' AND finished_at IS NULL AND rolled_back_at IS NULL")" = "1" ]             || { echo "::error::${FIRST_MIGRATION} is not recorded as failed"; exit 1; }
+          [ "$(q "SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL")" = "1" ]             || { echo "::error::more than one migration is recorded as failed"; exit 1; }
+          # Nothing it would change has changed.
+          case "${{ matrix.variant }}" in
+            lock-fk)
+              [ "$(q "SELECT count(*) FROM _prisma_migrations WHERE migration_name IN ('20261020000000_scope_financial_mutation_hatch','20261021000000_portal_guard_function_owner') AND finished_at IS NOT NULL")" = "2" ]                 || { echo "::error::the earlier v0.8.4 migrations are not both applied"; exit 1; }
+              [ "$(q "SELECT count(*) FROM pg_constraint WHERE conname = 'ledger_entries_installment_id_fkey'")" = "0" ]                 || { echo "::error::a restored foreign key exists although its file failed"; exit 1; }
+              [ "$(q "SELECT count(*) FROM _prisma_migrations WHERE migration_name = '20261101000000_booking_interest_rule'")" = "0" ]                 || { echo "::error::a later migration ran after the foreign-key file failed"; exit 1; }
+              ;;
+            lock-interest)
+              [ "$(q "SELECT count(*) FROM information_schema.columns WHERE table_name = 'bookings' AND column_name = 'interest_from_date'")" = "0" ]                 || { echo "::error::bookings.interest_from_date exists although its migration failed"; exit 1; }
+              [ "$(q "SELECT confdeltype FROM pg_constraint WHERE conname = 'bookings_interest_rule_id_fkey'")" = "n" ]                 || { echo "::error::bookings_interest_rule_id_fkey is no longer ON DELETE SET NULL although its migration failed"; exit 1; }
+              ;;
+            *) echo "::error::no half-migrated-state checks for variant ${{ matrix.variant }}"; exit 1 ;;
+          esac
+          # The previous version keeps serving on this database.
+          cd "$GITHUB_WORKSPACE"
+          V="$(curl -fsS http://localhost/api/v1/health | jq -r .version)"
+          [ "v${V}" = "$PREV_TAG" ] || { echo "::error::running version is ${V}, expected ${PREV_TAG}"; exit 1; }
+          node scripts/ci/upgrade-scenario.mjs receipt || exit 1
+          node scripts/ci/upgrade-scenario.mjs sessions || exit 1
+          echo "${FIRST_MIGRATION} timed out, nothing of it applied; ${PREV_TAG} still serves, records receipts and refreshes sessions."
+
+      - name: Record money totals and staff role permissions before the upgrade
+        run: |
+          bash scripts/ci/upgrade-checks.sh money /tmp/money-before.txt
+          bash scripts/ci/upgrade-checks.sh roles /tmp/roles-before.txt
+          bash scripts/ci/upgrade-checks.sh role-audit /tmp/role-audit-before.txt
+
+      - name: "Variant ${{ matrix.variant }}: the retry needs the release-notes recovery command"
+        if: matrix.kind == 'lock'
+        run: |
+          set -uo pipefail
+          (cd / && sudo -u postgres psql -d openestate -AtX -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'o-lock-holder'") >/dev/null
+          cd "$SRC/deploy/native"
+          # The source folder is already on the commit under test, so this
+          # runs the NEW script, which is what an operator's retry runs.
+          set +e   # expected to fail
+          sudo ./upgrade-native.sh --no-backup 2>&1 | tee /tmp/upgrade-attempt2.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          [ "$RC" -ne 0 ] || { echo "::error::a retry WITHOUT the recovery command succeeded; it should stop with P3009"; exit 1; }
+          grep -q "P3009" /tmp/upgrade-attempt2.log || { echo "::error::the retry failed (exit ${RC}) but not with P3009"; exit 1; }
+          # The command exactly as the notes of the release that added the
+          # migration print it.
+          NOTES="${GITHUB_WORKSPACE}/${{ matrix.recovery_notes }}"
+          CMD="$(grep -m1 'UPDATE _prisma_migrations SET rolled_back_at' "$NOTES")"
+          [ -n "$CMD" ] || { echo "::error::${NOTES} has no recovery command"; exit 1; }
+          echo "Running the release-notes command: ${CMD}"
+          (cd / && eval "$CMD") || { echo "::error::the release-notes recovery command failed"; exit 1; }
+
+      - name: Upgrade to the commit under test
+        run: |
+          set -uo pipefail
+          echo "CUTOVER_SINCE=$(date -u '+%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
+          cd "$SRC/deploy/native"
+          set +e   # so the exit-code check below runs and names the failure
+          if [ "${{ matrix.kind }}" = "lock" ]; then
+            sudo ./upgrade-native.sh --no-backup 2>&1 | tee /tmp/upgrade.log   # the operator's retry, new script
+          else
+            sudo ./upgrade-native.sh --no-backup --ref "$HEAD_SHA" 2>&1 | tee /tmp/upgrade.log   # the previous release's own script
+          fi
+          RC=${PIPESTATUS[0]}
+          set -e
+          [ "$RC" -eq 0 ] || { echo "::error::upgrade-native.sh exited ${RC}"; exit 1; }
+
+      - name: Assert the upgrade outcome
+        run: |
+          set -euo pipefail
+          C="$(readlink -f /opt/openestate/current)"
+          case "$C" in *-"$(git rev-parse --short "$HEAD_SHA")") ;; *) echo "::error::current release ${C} is not the commit under test"; exit 1;; esac
+          V="$(curl -fsS http://localhost/api/v1/health | jq -r .version)"
+          WANT="$(jq -r .version apps/api/package.json)"
+          [ "$V" = "$WANT" ] || { echo "::error::health says ${V}, the commit's package.json says ${WANT}"; exit 1; }
+          bash scripts/ci/upgrade-checks.sh migrations "$GITHUB_WORKSPACE"
+          bash scripts/ci/upgrade-checks.sh money /tmp/money-after.txt
+          bash scripts/ci/upgrade-checks.sh same-money /tmp/money-before.txt /tmp/money-after.txt
+          bash scripts/ci/upgrade-checks.sh roles /tmp/roles-after.txt
+          bash scripts/ci/upgrade-checks.sh role-audit /tmp/role-audit-after.txt
+          # Any release: each system role gained exactly the keys new to its
+          # seed baseline, none lost any, and the audit rows match the gains.
+          bash scripts/ci/upgrade-checks.sh role-sync /tmp/roles-before.txt /tmp/roles-after.txt /tmp/role-audit-before.txt /tmp/role-audit-after.txt
+          bash scripts/ci/upgrade-checks.sh interest-report /tmp/upgrade.log
+          # Self-checks: the role comparison notices a lost permission and a
+          # missing audit row, and the interest-report check notices a missing
+          # report line.
+          awk -F'|' 'NR==1{sub(/^[^,]*,?/, "", $3)} {print $1"|"$2"|"$3"|"$4}' /tmp/roles-after.txt > /tmp/roles-tampered.txt
+          if bash scripts/ci/upgrade-checks.sh role-sync /tmp/roles-before.txt /tmp/roles-tampered.txt /tmp/role-audit-before.txt /tmp/role-audit-after.txt >/dev/null 2>&1; then
+            echo "::error::the role comparison did not notice a lost permission"; exit 1
+          fi
+          if [ -s /tmp/role-audit-after.txt ] && ! cmp -s /tmp/role-audit-before.txt /tmp/role-audit-after.txt; then
+            if bash scripts/ci/upgrade-checks.sh role-sync /tmp/roles-before.txt /tmp/roles-after.txt /tmp/role-audit-before.txt /tmp/role-audit-before.txt >/dev/null 2>&1; then
+              echo "::error::the role comparison did not notice missing audit rows"; exit 1
+            fi
+          fi
+          # v0.9's postsales.interest.manage, by upgrade history rather than by
+          # start tag: super_admin always; accounts and company_admin only where
+          # a seed baseline existed before the upgrade (v0.8.4 or later); no
+          # other role. Self-check: with the before-snapshot's baselines flipped
+          # (present <-> absent) the expectation changes, so the check must fail.
+          bash scripts/ci/upgrade-checks.sh interest-holders /tmp/roles-before.txt
+          # (Skipped once a start release already grants the key: flipping
+          # then changes nothing.)
+          if ! grep -q "postsales.interest.manage" /tmp/roles-before.txt; then
+            awk -F'|' -v OFS='|' '{$4 = ($4 == "NONE") ? "flipped" : "NONE"; print}' /tmp/roles-before.txt > /tmp/roles-flipped.txt
+            if bash scripts/ci/upgrade-checks.sh interest-holders /tmp/roles-flipped.txt >/dev/null 2>&1; then
+              echo "::error::the interest-holders check did not notice a wrong upgrade history"; exit 1
+            fi
+          fi
+          : > /tmp/empty.log
+          if bash scripts/ci/upgrade-checks.sh interest-report /tmp/empty.log >/dev/null 2>&1; then
+            echo "::error::the interest-report check passed on an empty upgrade log"; exit 1
+          fi
+          # Self-check: the money comparison does catch a changed total.
+          sed '0,/^booking /s/^\(booking [^ ]*\) \([0-9-]*\)/\1 999\2/' /tmp/money-before.txt > /tmp/money-tampered.txt
+          if bash scripts/ci/upgrade-checks.sh same-money /tmp/money-before.txt /tmp/money-tampered.txt >/dev/null 2>&1; then
+            echo "::error::the money comparison did not notice a changed balance"; exit 1
+          fi
+          node scripts/ci/upgrade-scenario.mjs sessions
+          UNVALIDATED="$(cd / && sudo -u postgres psql -d openestate -AtX -c "SELECT COALESCE(string_agg(conname, ',' ORDER BY conname), '') FROM pg_constraint WHERE contype = 'f' AND NOT convalidated")"
+          q() { (cd / && sudo -u postgres psql -d openestate -AtX -c "$1"); }
+          if [ "${{ matrix.kind }}" = "orphan" ]; then
+            case "${{ matrix.variant }}" in
+              orphan-fk) ORPHAN_KEY=webhook_endpoints_created_by_id_fkey ;;
+              orphan-interest)
+                ORPHAN_KEY=bookings_interest_rule_id_fkey
+                [ "$(q "SELECT confdeltype FROM pg_constraint WHERE conname = 'bookings_interest_rule_id_fkey'")" = "r" ] \
+                  || { echo "::error::bookings_interest_rule_id_fkey is not the new ON DELETE RESTRICT key"; exit 1; }
+                [ "$(q "SELECT interest_rule_id FROM bookings WHERE id = '${ORPHAN_BOOKING}'")" = "$ORPHAN_RULE" ] \
+                  || { echo "::error::the orphan row was changed by the upgrade"; exit 1; }
+                # (The interest-report check above already required this booking
+                # to be counted as having no interest rule.)
+                ;;
+              *) echo "::error::no orphan expectations for variant ${{ matrix.variant }}"; exit 1 ;;
+            esac
+            [ "$UNVALIDATED" = "$ORPHAN_KEY" ] || { echo "::error::expected only ${ORPHAN_KEY} NOT VALID, got '${UNVALIDATED}'"; exit 1; }
+            # Reported by check-foreign-keys.sh (the start release's own upgrade
+            # script may predate the report, so the release notes point here).
+            set +e; sudo "$SRC/deploy/native/check-foreign-keys.sh" > /tmp/check-fk.txt 2>&1; RC=$?; set -e
+            cat /tmp/check-fk.txt
+            if [ "$RC" != "2" ] || ! grep -q "$ORPHAN_KEY" /tmp/check-fk.txt; then
+              echo "::error::check-foreign-keys.sh did not report ${ORPHAN_KEY} (exit ${RC})"; exit 1
+            fi
+          else
+            [ -z "$UNVALIDATED" ] || { echo "::error::foreign keys left NOT VALID on clean data: ${UNVALIDATED}"; exit 1; }
+          fi
+          ERRORS="$(sudo journalctl -u openestate-api --since "$CUTOVER_SINCE" -o cat --no-pager | grep -c '"level":50' || true)"
+          if [ "$ERRORS" != "0" ]; then
+            sudo journalctl -u openestate-api --since "$CUTOVER_SINCE" -o cat --no-pager | grep '"level":50' | tail -5
+            echo "::error::${ERRORS} error lines in the API journal since the upgrade"; exit 1
+          fi
+          # Part I: after any upgrade every system role except super_admin has a
+          # seed baseline. (What each role gained is role-sync above.)
+          q() { (cd / && sudo -u postgres psql -d openestate -AtX -c "$1"); }
+          ROLES="$(q "SELECT count(*) FROM roles WHERE is_system AND slug IN ('company_admin','sales_manager','sales_executive','accounts','customer','broker')")"
+          BASED="$(q "SELECT count(*) FROM role_seed_baselines b JOIN roles r ON r.id = b.role_id WHERE r.slug <> 'super_admin'")"
+          [ "$ROLES" -gt 0 ] && [ "$ROLES" = "$BASED" ] || { echo "::error::${BASED} seed baselines for ${ROLES} system roles"; exit 1; }
+          echo "Upgrade outcome as expected (${{ matrix.variant }})."
+
+      - name: "Part M after the upgrade: the API listens on loopback only"
+        run: bash scripts/ci/upgrade-checks.sh loopback
+
+      - name: "Part N after the upgrade: going back to the previous release is refused"
+        run: |
+          set -uo pipefail
+          BEFORE="$(readlink -f /opt/openestate/current)"
+          COUNT_BEFORE="$(ls /opt/openestate/releases | wc -l)"
+          cd "$SRC/deploy/native"
+          set +e   # expected to fail
+          sudo ./upgrade-native.sh --no-backup --ref "$PREV_TAG" 2>&1 | tee /tmp/downgrade.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          [ "$RC" -ne 0 ] || { echo "::error::a downgrade to ${PREV_TAG} was not refused"; exit 1; }
+          grep -qE "does not contain|cannot go back to an older version" /tmp/downgrade.log || { echo "::error::the refusal did not say why ${PREV_TAG} was refused"; exit 1; }
+          [ "$(readlink -f /opt/openestate/current)" = "$BEFORE" ] || { echo "::error::the current release changed"; exit 1; }
+          [ "$(ls /opt/openestate/releases | wc -l)" = "$COUNT_BEFORE" ] || { echo "::error::a release was built although the downgrade was refused"; exit 1; }
+          [ "$(sudo git -C "$SRC" rev-parse HEAD)" = "$HEAD_SHA" ] || { echo "::error::the source folder was not returned to the running release"; exit 1; }
+          curl -fsS http://localhost/api/v1/health >/dev/null
+          echo "Downgrade refused; nothing built or changed."
+
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          for f in /tmp/install-prev.log /tmp/upgrade-attempt1.log /tmp/upgrade-attempt2.log /tmp/upgrade.log /tmp/downgrade.log; do
+            [ -f "$f" ] || continue
+            echo "::group::$f"; sed 's/\x1b\[[0-9;]*m//g' "$f" | tail -n 150; echo "::endgroup::"
+          done
+          echo "::group::journalctl -u openestate-api"
+          sudo journalctl -u openestate-api -n 200 --no-pager || true
+          echo "::endgroup::"

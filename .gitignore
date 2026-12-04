@@ -1,0 +1,43 @@
+node_modules/
+dist/
+build/
+.next/
+.turbo/
+.docusaurus/
+coverage/
+*.log
+.env
+.env.*.local
+.DS_Store
+uploads/
+deploy/backups/
+*.tsbuildinfo
+.vscode/*
+!.vscode/extensions.json
+
+# apps/e2e (Playwright)
+apps/e2e/playwright-report/
+apps/e2e/test-results/
+apps/e2e/.fixture-state.json
+.test-env
+
+# A local pnpm content-addressable cache, never a build output this repo
+# ships — should never end up committed regardless of what created it.
+.pnpm-store/
+
+# apps/website (Vercel) — the local project-link directory `vercel link`/
+# `vercel dev` creates; can hold a project id/org id and, in some CLI
+# versions, cached env values. Never present today, but this repo has
+# already been burned once by a real credential landing in a tracked file
+# (see CLAUDE.md's "no credential VALUES in any committed file" rule) —
+# cheap insurance against the same mistake showing up here.
+.vercel/
+
+# Claude Code's own per-machine override file — permission allowlists and
+# other local settings, never something to share across contributors.
+# .claude/settings.json (the shared, committed one) and .claude/skills/
+# are unaffected; this pattern only matches the local-override filename.
+.claude/settings.local.json
+
+# Local-only instruction file that imports the private internal repo; see that repo's README
+CLAUDE.local.md

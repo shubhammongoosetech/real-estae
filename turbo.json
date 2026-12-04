@@ -1,0 +1,43 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "ui": "tui",
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**", "build/**", ".next/**"]
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true
+    },
+    "lint": {
+      "dependsOn": ["^build"]
+    },
+    "test": {
+      "dependsOn": ["^build"],
+      "env": [
+        "CI",
+        "DATABASE_URL_TEST",
+        "DATABASE_URL_TEST_SYSTEM",
+        "DATABASE_URL_TEST_SUPER",
+        "REDIS_TEST_URL",
+        "PROPERTY_NUM_RUNS",
+        "PROPERTY_NUM_RUNS_COMMISSION",
+        "FC_SEED"
+      ]
+    },
+    "test:serial": {
+      "dependsOn": ["test", "^test"],
+      "env": [
+        "CI",
+        "DATABASE_URL_TEST",
+        "DATABASE_URL_TEST_SYSTEM",
+        "DATABASE_URL_TEST_SUPER",
+        "REDIS_TEST_URL"
+      ]
+    },
+    "typecheck": {
+      "dependsOn": ["^build"]
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "@openestate/db",
+  "version": "0.9.1",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "eslint src",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "generate": "prisma generate",
+    "migrate:dev": "prisma migrate dev",
+    "migrate:deploy": "prisma migrate deploy",
+    "seed": "tsx prisma/seed.ts",
+    "seed:demo": "tsx prisma/seed-demo.ts",
+    "sync-permissions": "tsx prisma/sync-permissions.ts",
+    "constraint-manifest": "tsx prisma/constraint-manifest.ts"
+  },
+  "dependencies": {
+    "@openestate/shared": "workspace:*",
+    "@prisma/client": "^6.1.0",
+    "@node-rs/argon2": "^2",
+    "prisma": "^6.1.0",
+    "tsx": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8",
+    "zod": "^3.24.1"
+  }
+}
