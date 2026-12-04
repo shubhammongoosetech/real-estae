@@ -41,7 +41,7 @@
     "multer": "^2.2.0",
     "nestjs-pino": "^4.3.1",
     "nestjs-zod": "^4.3.1",
-    "otpauth": "^9.5.1",
+    "otpauth": "^9.6.0",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
     "pdfmake": "^0.3.11",
