@@ -54,19 +54,28 @@ else
   nohup pnpm --filter @openestate/portal dev >/tmp/openestate-portal.log 2>&1 </dev/null &
 fi
 
+if is_listening 5175; then
+  echo "==> Marketing Website already running on port 5175."
+else
+  echo "==> Starting Marketing Website (port 5175)..."
+  nohup pnpm --filter @openestate/website dev --port 5175 >/tmp/openestate-website.log 2>&1 </dev/null &
+fi
+
 echo "==> Waiting for services to respond..."
 for i in $(seq 1 40); do
   if curl -fsS http://127.0.0.1:3001/api/v1/health >/dev/null 2>&1 \
     && curl -fsS http://127.0.0.1:5173/ >/dev/null 2>&1 \
-    && curl -fsS http://127.0.0.1:5174/portal/login >/dev/null 2>&1; then
+    && curl -fsS http://127.0.0.1:5174/portal/login >/dev/null 2>&1 \
+    && curl -fsS http://127.0.0.1:5175/ >/dev/null 2>&1; then
     echo ""
     echo "OpenEstate is ready!"
     echo "  Staff Admin:            http://localhost:5173"
     echo "  Customer/Broker Portal: http://localhost:5174/portal"
+    echo "  Marketing Website:      http://localhost:5175"
     echo "  Backend API:            http://localhost:3001/api/v1"
     echo "  Swagger Docs:           http://localhost:3001/api/v1/docs"
     echo ""
-    echo "Logs: /tmp/openestate-api.log, /tmp/openestate-web.log, /tmp/openestate-portal.log"
+    echo "Logs: /tmp/openestate-{api,web,portal,website}.log"
     exit 0
   fi
   sleep 1

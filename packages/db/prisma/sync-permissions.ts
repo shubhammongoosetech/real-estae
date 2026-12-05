@@ -129,8 +129,8 @@ export async function syncSuperAdminPermissions(
         skipped++;
         console.error(
           `syncSuperAdminPermissions: SKIPPED company ${role.companyId} (super_admin role ${role.id}) — ` +
-            `it vanished mid-sync, so its super_admin's permissions were NOT verified or repaired this run. ` +
-            `Re-run the sync once the company's expected state is confirmed.`,
+          `it vanished mid-sync, so its super_admin's permissions were NOT verified or repaired this run. ` +
+          `Re-run the sync once the company's expected state is confirmed.`,
         );
         continue;
       }
@@ -141,8 +141,8 @@ export async function syncSuperAdminPermissions(
   if (skipped > 0) {
     console.error(
       `syncSuperAdminPermissions: SKIPPED ${skipped} of ${roles.length} compan${roles.length === 1 ? 'y' : 'ies'} ` +
-        `— see the per-company warnings above. This is NOT expected in production; do not treat this run's ` +
-        `"already complete" result as covering those companies.`,
+      `— see the per-company warnings above. This is NOT expected in production; do not treat this run's ` +
+      `"already complete" result as covering those companies.`,
     );
   }
 
@@ -341,9 +341,9 @@ export async function syncSystemRoleBaselines(
         if (missing.length || extra.length) {
           out.differences.push(
             `${role.slug} (company ${role.companyId}): ` +
-              [missing.length ? `lacks ${missing.length} seeded: ${missing.join(', ')}` : '', extra.length ? `has ${extra.length} beyond the seed: ${extra.join(', ')}` : '']
-                .filter(Boolean)
-                .join('; '),
+            [missing.length ? `lacks ${missing.length} seeded: ${missing.join(', ')}` : '', extra.length ? `has ${extra.length} beyond the seed: ${extra.join(', ')}` : '']
+              .filter(Boolean)
+              .join('; '),
           );
         }
         continue;
@@ -353,23 +353,23 @@ export async function syncSystemRoleBaselines(
       await client.$transaction([
         ...(toAdd.length
           ? [
-              client.rolePermission.createMany({
-                data: toAdd.map((k) => ({ roleId: role.id, permissionId: keyToId.get(k)! })),
-                skipDuplicates: true,
-              }),
-              // Ends the role's users' sessions (see syncSuperAdminPermissions).
-              client.$executeRaw`UPDATE users SET authz_version = authz_version + 1 WHERE role_id = ${role.id}::uuid`,
-              client.auditLog.create({
-                data: {
-                  companyId: role.companyId,
-                  userId: null,
-                  entityType: 'Role',
-                  entityId: role.id,
-                  action: 'ROLE_PERMS_CHANGED',
-                  after: { added: toAdd, surface: 'upgrade' },
-                },
-              }),
-            ]
+            client.rolePermission.createMany({
+              data: toAdd.map((k) => ({ roleId: role.id, permissionId: keyToId.get(k)! })),
+              skipDuplicates: true,
+            }),
+            // Ends the role's users' sessions (see syncSuperAdminPermissions).
+            client.$executeRaw`UPDATE users SET authz_version = authz_version + 1 WHERE role_id = ${role.id}::uuid`,
+            client.auditLog.create({
+              data: {
+                companyId: role.companyId,
+                userId: null,
+                entityType: 'Role',
+                entityId: role.id,
+                action: 'ROLE_PERMS_CHANGED',
+                after: { added: toAdd, surface: 'upgrade' },
+              },
+            }),
+          ]
           : []),
         client.roleSeedBaseline.update({ where: { roleId: role.id }, data: { permissionKeys: seed, syncedAt: new Date() } }),
       ]);
@@ -512,7 +512,7 @@ if (require.main === module) {
         );
         console.log(
           'Portal roles (Customer, Broker) can only hold portal.* permissions. The roles and ' +
-            'permissions removed are listed above and recorded in each company\'s audit log.',
+          'permissions removed are listed above and recorded in each company\'s audit log.',
         );
         console.log('='.repeat(72));
         console.log('');
@@ -534,7 +534,7 @@ if (require.main === module) {
         for (const d of roles.differences) console.log(`  ${d}`);
         console.log(
           'Review these in Admin -> Roles. Later upgrades add only permissions that are new to a role; ' +
-            'anything an admin removed stays removed.',
+          'anything an admin removed stays removed.',
         );
         console.log('='.repeat(72));
         console.log('');
@@ -547,7 +547,7 @@ if (require.main === module) {
       } else {
         console.log(
           `Delay interest: ${noRuleTotal} active booking(s) have no interest rule. Nothing was attached ` +
-            "automatically; attach a rule from each booking's installment schedule (interest runs from that day).",
+          "automatically; attach a rule from each booking's installment schedule (interest runs from that day).",
         );
         for (const r of noRule) console.log(`  ${r.companyName} (company ${r.companyId}): ${r.count}`);
       }
@@ -559,7 +559,7 @@ if (require.main === module) {
       } else {
         console.log(
           `Payment plans: ${noPlanTotal} active booking(s) have no payment plan. Nothing was changed; ` +
-            "on each booking's installment schedule, create its payment plan or cancel the booking.",
+          "on each booking's installment schedule, create its payment plan or cancel the booking.",
         );
         for (const r of noPlan) {
           console.log(`  ${r.companyName} (company ${r.companyId}): ${r.count}: ${r.bookingNumbers.join(', ')}`);
@@ -573,7 +573,7 @@ if (require.main === module) {
       } else {
         console.log(
           `Units: ${doubledTotal} unit(s) have more than one active booking. Nothing was changed; ` +
-            'decide which booking stands, then cancel or transfer the other(s).',
+          'decide which booking stands, then cancel or transfer the other(s).',
         );
         for (const r of doubled) {
           console.log(`  ${r.companyName} (company ${r.companyId}): ${r.count}`);
@@ -590,10 +590,10 @@ if (require.main === module) {
         );
         console.error(
           `${superAdminSkipped} super_admin role(s), ${leadStagesSkipped} compan${leadStagesSkipped === 1 ? 'y' : 'ies'} ` +
-            `for lead stages, ${roles.skipped} system role(s) for seed baselines. ` +
-            'This should be near-impossible in production (companies ' +
-            'are never hard-deleted through the app) — investigate before assuming this ' +
-            'is routine, then re-run this sync once resolved.',
+          `for lead stages, ${roles.skipped} system role(s) for seed baselines. ` +
+          'This should be near-impossible in production (companies ' +
+          'are never hard-deleted through the app) — investigate before assuming this ' +
+          'is routine, then re-run this sync once resolved.',
         );
         console.error('='.repeat(72));
         console.error('');

@@ -29,11 +29,11 @@ import { RequirePermissions } from './guards/permissions.guard';
 import { TWO_FACTOR_PENDING_PERMISSION } from './guards/two-factor-pending.guard';
 import { TotpVerifyThrottlerGuard } from './guards/totp-verify-throttler.guard';
 
-class LoginDto extends createZodDto(loginSchema) {}
-class TotpVerifyDto extends createZodDto(totpVerifySchema) {}
-class ChangePasswordDto extends createZodDto(changePasswordSchema) {}
-class ForceChangePasswordDto extends createZodDto(forceChangePasswordSchema) {}
-class PasswordResetConfirmDto extends createZodDto(passwordResetConfirmSchema) {}
+class LoginDto extends createZodDto(loginSchema) { }
+class TotpVerifyDto extends createZodDto(totpVerifySchema) { }
+class ChangePasswordDto extends createZodDto(changePasswordSchema) { }
+class ForceChangePasswordDto extends createZodDto(forceChangePasswordSchema) { }
+class PasswordResetConfirmDto extends createZodDto(passwordResetConfirmSchema) { }
 
 const REFRESH_COOKIE = 'openestate_refresh';
 const CSRF_COOKIE = STAFF_CSRF_COOKIE;
@@ -80,7 +80,7 @@ function clearAuthCookies(res: Response) {
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(private readonly authService: AuthService) { }
 
   @Public()
   @Post('login')

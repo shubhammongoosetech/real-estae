@@ -64,7 +64,7 @@ export async function scanAadhaarLike(prisma: any, opts: { showIds?: boolean } =
   const tally = new Map<string, ScanFinding>();
   for (const [entityType, model] of Object.entries(MODEL_FOR_ENTITY)) {
     let cursor: string | undefined;
-    for (;;) {
+    for (; ;) {
       const rows: Array<{ id: string; companyId: string; customFields: unknown }> = await prisma[model].findMany({
         where: { customFields: { not: null } },
         select: { id: true, companyId: true, customFields: true },

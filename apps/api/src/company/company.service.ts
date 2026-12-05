@@ -17,7 +17,7 @@ export class CompanyService implements OnApplicationBootstrap {
     private readonly tenantPrisma: any,
     @Inject(SYSTEM_PRISMA)
     private readonly systemPrisma: PrismaClient,
-  ) {}
+  ) { }
 
   /**
    * Warn, don't fail, at boot: a company with an incomplete GST config
@@ -48,10 +48,10 @@ export class CompanyService implements OnApplicationBootstrap {
       if (incomplete.length > 0) {
         this.logger.warn(
           `${incomplete.length} of ${companies.length} companies have incomplete GST config ` +
-            '(missing companyGstin and/or gstStateCode) — bookings and extra charges will be ' +
-            `rejected until Company Config is completed for: ${incomplete
-              .map((c) => `${c.name} (${c.id})`)
-              .join(', ')}`,
+          '(missing companyGstin and/or gstStateCode) — bookings and extra charges will be ' +
+          `rejected until Company Config is completed for: ${incomplete
+            .map((c) => `${c.name} (${c.id})`)
+            .join(', ')}`,
         );
       }
     } catch (e) {
@@ -80,11 +80,11 @@ export class CompanyService implements OnApplicationBootstrap {
         const nameById = new Map(companies.map((c) => [c.id, c.name]));
         this.logger.warn(
           `${affected.reduce((s, g) => s + g._count, 0)} booking(s) across ${affected.length} ` +
-            'company(ies) have no GST rate on their base cost line — check Post-sales → Reports → ' +
-            `"Zero-GST bookings" for the affected booking numbers before sending any generated ` +
-            `document: ${affected
-              .map((g) => `${nameById.get(g.companyId) ?? g.companyId} (${g._count})`)
-              .join(', ')}`,
+          'company(ies) have no GST rate on their base cost line — check Post-sales → Reports → ' +
+          `"Zero-GST bookings" for the affected booking numbers before sending any generated ` +
+          `document: ${affected
+            .map((g) => `${nameById.get(g.companyId) ?? g.companyId} (${g._count})`)
+            .join(', ')}`,
         );
       }
     } catch (e) {

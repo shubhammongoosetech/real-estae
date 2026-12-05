@@ -233,10 +233,12 @@ async function main() {
   await systemPrisma.booking.update({ where: { id: booking.id }, data: { bookingNumber: CUSTOMER_BOOKING_NUMBER } });
   const plan = await plans.createCustomPlan(
     companyId, booking.id,
-    { name: 'Standard', isCustom: true, installments: [
-      { label: 'Booking Amount', dueDate: SYSTEM_CLOCK.now(), amountPaise: L(10_00_000) },
-      { label: 'Installment 2', dueDate: new Date(SYSTEM_CLOCK.now().getTime() + 90 * 86_400_000), amountPaise: L(20_00_000) },
-    ] },
+    {
+      name: 'Standard', isCustom: true, installments: [
+        { label: 'Booking Amount', dueDate: SYSTEM_CLOCK.now(), amountPaise: L(10_00_000) },
+        { label: 'Installment 2', dueDate: new Date(SYSTEM_CLOCK.now().getTime() + 90 * 86_400_000), amountPaise: L(20_00_000) },
+      ]
+    },
     admin.id,
   );
   await receipts.createReceipt(
@@ -282,11 +284,11 @@ async function main() {
 
   console.log(
     '\n===== Portal demo fixture ready =====\n' +
-      `Customer login:  identifier=${customerUser.phone}  password=${CUSTOMER_PASSWORD}\n` +
-      `  → booking ${CUSTOMER_BOOKING_NUMBER}, 1 receipt + 1 statement PDF, 1 open ticket\n` +
-      `Broker login:    identifier=${brokerUser.phone}  password=${BROKER_PASSWORD}\n` +
-      `  → booking ${BROKER_BOOKING_NUMBER}, 1 REQUESTED NOC, 1 commission statement PDF\n` +
-      '======================================\n',
+    `Customer login:  identifier=${customerUser.phone}  password=${CUSTOMER_PASSWORD}\n` +
+    `  → booking ${CUSTOMER_BOOKING_NUMBER}, 1 receipt + 1 statement PDF, 1 open ticket\n` +
+    `Broker login:    identifier=${brokerUser.phone}  password=${BROKER_PASSWORD}\n` +
+    `  → booking ${BROKER_BOOKING_NUMBER}, 1 REQUESTED NOC, 1 commission statement PDF\n` +
+    '======================================\n',
   );
 
   await systemPrisma.$disconnect();
